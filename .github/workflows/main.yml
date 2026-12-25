@@ -43,6 +43,8 @@ jobs:
         node-version: 24
     - name: Test build key
       run: node --test .github/scripts/build-key.test.cjs
+    - name: Test CI release
+      run: node --test .github/scripts/release-ci.test.cjs
     - name: Install, build, and test the Action
       working-directory: action
       run: |
