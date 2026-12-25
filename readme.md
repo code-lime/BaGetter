@@ -26,8 +26,8 @@ With .NET:
 On Windows, you can also run the WPF host from source with
 `dotnet run --project src/BaGetter.WPF` and keep BaGetter in the system tray.
 
-GitHub workflows can start an isolated BaGetter server backed by a GitHub repository using the
-[composite GitHub Action](action.yml). The action exposes the NuGet service URL and API key as outputs.
+GitHub workflows can start a local BaGetter server backed by a GitHub repository using the
+[GitHub Action](action.yml). See [GitHub Action](#github-action) for usage and requirements.
 
 With IIS ([official microsoft documentation](https://learn.microsoft.com/aspnet/core/host-and-deploy/iis)):
 
@@ -43,8 +43,71 @@ For more information, please refer to the [documentation].
 * **Cross-platform web host**: runs on Windows, macOS, and Linux, with an additional WPF host for Windows.
 * **ARM** (64bit) **support**. You can host your NuGets on a device like Raspberry Pi!
 * **Focused persistence**: stores metadata in SQLite and packages in a GitHub repository, the local filesystem, or the null storage provider.
-* **Automation ready**: supports [Docker][Docker doc link] and a composite GitHub Action.
+* **Automation ready**: supports [Docker][Docker doc link] and a GitHub Action.
 * **Offline support**: [Mirror a NuGet server][Read through caching] to speed up builds and enable offline downloads
+
+## GitHub Action
+
+The root action runs on a Linux x64 runner with glibc. It uses Node 24 and the checked-in
+`dist/main.js` and `dist/cleanup.js` files to start and later stop a self-contained .NET 10
+server; Docker and a .NET runtime installation are not required for the server. It resolves
+the public GitHub release `ci-v1-<build-key>`, where the key is computed by
+`node action/build-key.cjs`, and downloads `bagetter-linux-x64.tar.gz`, verifying its
+SHA-256 digest. The matching release and asset must exist: there is no fallback before
+publication. This describes the implementation, not a claim that the release is published
+or the workflow has been tested.
+
+For example, in a repository with GitHub storage enabled and package files already on its
+default branch, a workflow can restore and push without overwriting existing versions:
+
+```yaml
+name: NuGet feed example
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  packages:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - uses: code-lime/BaGetter@main
+        id: feed
+        with:
+          owner: ${{ github.repository_owner }}
+          repository: ${{ github.event.repository.name }}
+          token: ${{ github.token }}
+      - name: Restore
+        run: dotnet restore --source "$FEED_URL"
+        env:
+          FEED_URL: ${{ steps.feed.outputs.source-url }}
+      - name: Push packages
+        run: dotnet nuget push 'artifacts/*.nupkg' --source "$FEED_URL" --api-key "$FEED_KEY" --skip-duplicate
+        env:
+          FEED_URL: ${{ steps.feed.outputs.source-url }}
+          FEED_KEY: ${{ steps.feed.outputs.api-key }}
+```
+
+The example assumes a project to restore and previously built packages in `artifacts/`.
+The token must have appropriate access to the storage repository; for another repository,
+provide a suitably scoped token. Configure additional restore sources if needed.
+
+Inputs: `owner`, `repository`, and `token` are required; `branch` selects a branch (empty
+uses the default) and `root-path` selects a path within it. `api-key` defaults to
+`github-actions`; `read-only` defaults to `false`. `cache` defaults to `true`,
+`cache-directory` defaults to `~/.cache/bagetter-action`, and `startup-timeout` defaults
+to 180 seconds. Outputs are
+`source-url` (the NuGet V3 index) and `api-key`.
+
+The server binds to `127.0.0.1:0` (an automatically assigned loopback port); clients must
+share the runner's network namespace. The action waits for both `/health` and the V3 index,
+and its post step stops the process and removes the job's temporary files. Local cache
+slots contain Git and SQLite state and use Git SHA differences to update the index. Treat
+the cache directory as trusted and disposable; do not put private feed data into GitHub
+Actions Cache. Losing the local cache simply causes a cold start. For non-CI hosting, the
+Docker server remains available as described above.
 
 ## 🤝 Contributing
 

@@ -23,6 +23,9 @@ public class GitRepositoryOptions : StorageOptions
 
     public int UpdateIntervalSeconds { get; set; } = 30;
 
+    /// <summary>Use the Action host's exclusive Git and SQLite cache as a single index.</summary>
+    public bool UseIncrementalIndex { get; set; }
+
     public string Username { get; set; } = "x-access-token";
 
     public string AuthorName { get; set; } = "BaGetter";

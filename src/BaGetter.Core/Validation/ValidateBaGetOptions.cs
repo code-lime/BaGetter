@@ -8,22 +8,13 @@ namespace BaGetter.Core;
 /// A configuration that validates options using data annotations.
 /// </summary>
 /// <typeparam name="TOptions">The type of options to validate.</typeparam>
-public class ValidateBaGetterOptions<TOptions> : IValidateOptions<TOptions> where TOptions : class
+/// <param name="optionsName">
+/// The option's key in the configuration or appsettings.json file,
+/// or null if the options was created from the root configuration.
+/// </param>
+public class ValidateBaGetterOptions<TOptions>(string optionsName)
+    : IValidateOptions<TOptions> where TOptions : class
 {
-    private readonly string _optionsName;
-
-    /// <summary>
-    /// Create a new validator.
-    /// </summary>
-    /// <param name="optionsName">
-    /// The option's key in the configuration or appsettings.json file,
-    /// or null if the options was created from the root configuration.
-    /// </param>
-    public ValidateBaGetterOptions(string optionsName)
-    {
-        _optionsName = optionsName;
-    }
-
     public ValidateOptionsResult Validate(string name, TOptions options)
     {
         // See: https://github.com/dotnet/runtime/blob/e3ffd343ad5bd3a999cb9515f59e6e7a777b2c34/src/libraries/Microsoft.Extensions.Options.DataAnnotations/src/DataAnnotationValidateOptions.cs
@@ -35,9 +26,9 @@ public class ValidateBaGetterOptions<TOptions> : IValidateOptions<TOptions> wher
         }
 
         var errors = new List<string>();
-        var message = (_optionsName == null)
+        var message = (optionsName == null)
             ? $"Invalid configs"
-            : $"Invalid '{_optionsName}' configs";
+            : $"Invalid '{optionsName}' configs";
 
         foreach (var result in validationResults)
         {

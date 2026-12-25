@@ -12,20 +12,13 @@ using System.Linq;
 
 namespace BaGetter.Web.Authentication;
 
-public class NugetBasicAuthenticationHandler : AuthenticationHandler<AuthenticationSchemeOptions>
+public class NugetBasicAuthenticationHandler(
+    IOptionsMonitor<AuthenticationSchemeOptions> options,
+    ILoggerFactory logger,
+    UrlEncoder encoder,
+    IOptions<BaGetterOptions> bagetterOptions)
+    : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
 {
-    private readonly IOptions<BaGetterOptions> bagetterOptions;
-
-    public NugetBasicAuthenticationHandler(
-        IOptionsMonitor<AuthenticationSchemeOptions> options,
-        ILoggerFactory logger,
-        UrlEncoder encoder,
-        IOptions<BaGetterOptions> bagetterOptions)
-        : base(options, logger, encoder)
-    {
-        this.bagetterOptions = bagetterOptions;
-    }
-
     protected override Task<AuthenticateResult> HandleAuthenticateAsync()
     {
         if (IsAnonymousAllowed())

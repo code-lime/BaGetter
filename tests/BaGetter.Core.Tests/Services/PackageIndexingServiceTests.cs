@@ -43,7 +43,7 @@ public class PackageIndexingServiceTests
             _time.Object,
             options.Object,
             retentionOptions.Object,
-            Mock.Of<ILogger<PackageIndexingService>>());
+            Mock.Of<Serilog.ILogger>());
     }
 
     // TODO: Add malformed package tests

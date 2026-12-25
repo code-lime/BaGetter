@@ -32,7 +32,7 @@ public class PackageDeletionServiceTests
             _packages.Object,
             _storage.Object,
             optionsSnapshot.Object,
-            Mock.Of<ILogger<PackageDeletionService>>());
+            Mock.Of<Serilog.ILogger>());
     }
 
     [Theory]

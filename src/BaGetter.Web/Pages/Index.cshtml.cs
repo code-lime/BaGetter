@@ -10,15 +10,8 @@ using Microsoft.AspNetCore.Mvc.RazorPages;
 
 namespace BaGetter.Web;
 
-public class IndexModel : PageModel
+public class IndexModel(ISearchService search) : PageModel
 {
-    private readonly ISearchService _search;
-
-    public IndexModel(ISearchService search)
-    {
-        _search = search ?? throw new ArgumentNullException(nameof(search));
-    }
-
     public const int ResultsPerPage = 20;
 
     [BindProperty(Name = "q", SupportsGet = true)]
@@ -46,7 +39,7 @@ public class IndexModel : PageModel
         var packageType = PackageType == "any" ? null : PackageType;
         var framework = Framework == "any" ? null : Framework;
 
-        var search = await _search.SearchAsync(
+        var searchResponse = await search.SearchAsync(
             new SearchRequest
             {
                 Skip = (PageIndex - 1) * ResultsPerPage,
@@ -59,7 +52,7 @@ public class IndexModel : PageModel
             },
             cancellationToken);
 
-        Packages = search.Data;
+        Packages = searchResponse.Data;
 
         return Page();
     }

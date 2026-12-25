@@ -8,20 +8,15 @@ using Microsoft.Extensions.Options;
 
 namespace BaGetter.Database.Sqlite;
 
-public class SqliteContext : AbstractContext<SqliteContext>
+public class SqliteContext(
+    DbContextOptions<SqliteContext> efOptions,
+    IOptionsSnapshot<BaGetterOptions> bagetterOptions)
+    : AbstractContext<SqliteContext>(efOptions)
 {
-    private readonly DatabaseOptions _bagetterOptions;
-
     /// <summary>
     /// The Sqlite error code for when a unique constraint is violated.
     /// </summary>
     private const int SqliteUniqueConstraintViolationErrorCode = 19;
-
-    public SqliteContext(DbContextOptions<SqliteContext> efOptions, IOptionsSnapshot<BaGetterOptions> bagetterOptions)
-        : base(efOptions)
-    {
-        _bagetterOptions = bagetterOptions.Value.Database;
-    }
 
     public override bool IsUniqueConstraintViolationException(DbUpdateException exception)
     {
@@ -81,6 +76,6 @@ public class SqliteContext : AbstractContext<SqliteContext>
     protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
     {
         if (!optionsBuilder.IsConfigured)
-            optionsBuilder.UseSqlite(_bagetterOptions.ConnectionString);
+            optionsBuilder.UseSqlite(bagetterOptions.Value.Database.ConnectionString);
     }
 }

@@ -1,5 +1,5 @@
 using BaGetter.Protocol.Catalog;
-using Microsoft.Extensions.Logging;
+using Serilog;
 
 namespace BaGetter.Protocol;
 
@@ -20,7 +20,7 @@ public static class NuGetClientFactoryExtensions
         ICursor cursor,
         ICatalogLeafProcessor leafProcessor,
         CatalogProcessorOptions options,
-        ILogger<CatalogProcessor> logger)
+        ILogger logger)
     {
         var catalogClient = clientFactory.CreateCatalogClient();
 

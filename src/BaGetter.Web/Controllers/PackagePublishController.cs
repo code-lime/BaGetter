@@ -3,42 +3,26 @@ using System.Threading;
 using System.Threading.Tasks;
 using BaGetter.Core;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using NuGet.Versioning;
+using Serilog;
 
 namespace BaGetter.Web;
 
-public class PackagePublishController : Controller
+public class PackagePublishController(
+    IAuthenticationService authentication,
+    IPackageIndexingService indexer,
+    IPackageDatabase packages,
+    IPackageDeletionService deletionService,
+    IOptionsSnapshot<BaGetterOptions> options,
+    ILogger logger)
+    : Controller
 {
-    private readonly IAuthenticationService _authentication;
-    private readonly IPackageIndexingService _indexer;
-    private readonly IPackageDatabase _packages;
-    private readonly IPackageDeletionService _deleteService;
-    private readonly IOptionsSnapshot<BaGetterOptions> _options;
-    private readonly ILogger<PackagePublishController> _logger;
-
-    public PackagePublishController(
-        IAuthenticationService authentication,
-        IPackageIndexingService indexer,
-        IPackageDatabase packages,
-        IPackageDeletionService deletionService,
-        IOptionsSnapshot<BaGetterOptions> options,
-        ILogger<PackagePublishController> logger)
-    {
-        _authentication = authentication ?? throw new ArgumentNullException(nameof(authentication));
-        _indexer = indexer ?? throw new ArgumentNullException(nameof(indexer));
-        _packages = packages ?? throw new ArgumentNullException(nameof(packages));
-        _deleteService = deletionService ?? throw new ArgumentNullException(nameof(deletionService));
-        _options = options ?? throw new ArgumentNullException(nameof(options));
-        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-    }
-
     // See: https://docs.microsoft.com/en-us/nuget/api/package-publish-resource#push-a-package
     public async Task Upload(CancellationToken cancellationToken)
     {
-        if (_options.Value.IsReadOnlyMode ||
-            !await _authentication.AuthenticateAsync(Request.GetApiKey(), cancellationToken))
+        if (options.Value.IsReadOnlyMode ||
+            !await authentication.AuthenticateAsync(Request.GetApiKey(), cancellationToken))
         {
             HttpContext.Response.StatusCode = 401;
             return;
@@ -53,7 +37,7 @@ public class PackagePublishController : Controller
                 return;
             }
 
-            var result = await _indexer.IndexAsync(uploadStream, cancellationToken: cancellationToken);
+            var result = await indexer.IndexAsync(uploadStream, cancellationToken: cancellationToken);
 
             switch (result)
             {
@@ -72,7 +56,7 @@ public class PackagePublishController : Controller
         }
         catch (Exception e)
         {
-            _logger.LogError(e, "Exception thrown during package upload");
+            logger.InterpolatedError(e, $"Exception thrown during package upload");
 
             HttpContext.Response.StatusCode = 500;
         }
@@ -81,7 +65,7 @@ public class PackagePublishController : Controller
     [HttpDelete]
     public async Task<IActionResult> Delete(string id, string version, CancellationToken cancellationToken)
     {
-        if (_options.Value.IsReadOnlyMode)
+        if (options.Value.IsReadOnlyMode)
         {
             return Unauthorized();
         }
@@ -91,12 +75,12 @@ public class PackagePublishController : Controller
             return NotFound();
         }
 
-        if (!await _authentication.AuthenticateAsync(Request.GetApiKey(), cancellationToken))
+        if (!await authentication.AuthenticateAsync(Request.GetApiKey(), cancellationToken))
         {
             return Unauthorized();
         }
 
-        if (await _deleteService.TryDeletePackageAsync(id, nugetVersion, cancellationToken))
+        if (await deletionService.TryDeletePackageAsync(id, nugetVersion, cancellationToken))
         {
             return NoContent();
         }
@@ -109,7 +93,7 @@ public class PackagePublishController : Controller
     [HttpPost]
     public async Task<IActionResult> Relist(string id, string version, CancellationToken cancellationToken)
     {
-        if (_options.Value.IsReadOnlyMode)
+        if (options.Value.IsReadOnlyMode)
         {
             return Unauthorized();
         }
@@ -119,12 +103,12 @@ public class PackagePublishController : Controller
             return NotFound();
         }
 
-        if (!await _authentication.AuthenticateAsync(Request.GetApiKey(), cancellationToken))
+        if (!await authentication.AuthenticateAsync(Request.GetApiKey(), cancellationToken))
         {
             return Unauthorized();
         }
 
-        if (await _packages.RelistPackageAsync(id, nugetVersion, cancellationToken))
+        if (await packages.RelistPackageAsync(id, nugetVersion, cancellationToken))
         {
             return Ok();
         }

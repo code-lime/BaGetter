@@ -1,208 +1,46 @@
-name: 'BaGetter NuGet Server'
-description: 'Start a detached BaGetter NuGet server backed by GitHub storage'
+name: BaGetter NuGet Server
+description: Start a local BaGetter NuGet server backed by GitHub storage
 branding:
   icon: package
   color: blue
 inputs:
   api-key:
-    description: 'BaGetter API key used for package pushes'
-    required: false
-    default: 'github-actions'
+    description: API key for package pushes
+    default: github-actions
   owner:
-    description: 'GitHub storage repository owner'
+    description: Storage repository owner
     required: true
   repository:
-    description: 'GitHub storage repository name'
+    description: Storage repository name
     required: true
   token:
-    description: 'GitHub token with repository contents write access'
+    description: Storage repository token
     required: true
   branch:
-    description: 'GitHub storage branch. Empty means the repository default branch'
-    required: false
+    description: Storage branch (empty selects the default)
     default: ''
   root-path:
-    description: 'Optional BaGetter storage root path inside the repository'
-    required: false
+    description: Storage root within the repository
     default: ''
-  api-base-url:
-    description: 'GitHub API base URL'
-    required: false
-    default: 'https://api.github.com'
-  image-name:
-    description: 'Docker image name to build'
-    required: false
-    default: 'bagetter-action'
-  container-name:
-    description: 'Docker container name'
-    required: false
-    default: 'bagetter-action'
-  network-name:
-    description: 'Docker network used to connect the runner container to BaGetter'
-    required: false
-    default: 'bagetter-action'
-  runner-container:
-    description: 'Optional Docker container name or ID for the GitHub Actions runner. Auto-detected from the container hostname when empty'
-    required: false
+  cache:
+    description: Enable local runner cache
+    default: 'true'
+  cache-directory:
+    description: Local trusted runner cache directory
     default: ''
+  read-only:
+    description: Disable package mutations
+    default: 'false'
+  startup-timeout:
+    description: Startup timeout in seconds
+    default: '180'
 outputs:
   source-url:
-    description: 'NuGet V3 source URL'
-    value: ${{ steps.start.outputs.source-url }}
+    description: NuGet V3 source URL
   api-key:
-    description: 'BaGetter API key'
-    value: ${{ steps.start.outputs.api-key }}
+    description: API key for package pushes
 runs:
-  using: 'composite'
-  steps:
-  - id: start
-    shell: bash
-    env:
-      RUNNER_CONTAINER_INPUT: ${{ inputs.runner-container }}
-      STORAGE_TOKEN: ${{ inputs.token }}
-    run: |
-      set -euo pipefail
-
-      if [ -z "${STORAGE_TOKEN//[[:space:]]/}" ]; then
-        echo "::error::The token input is required and cannot be empty."
-        exit 1
-      fi
-      export Storage__Token="$STORAGE_TOKEN"
-
-      IMAGE_NAME="${{ inputs.image-name }}"
-      CONTAINER_NAME="${{ inputs.container-name }}"
-      NETWORK_NAME="${{ inputs.network-name }}"
-      RUNNER_CONTAINER="$RUNNER_CONTAINER_INPUT"
-      RUNNER_HOSTNAME="$(hostname)"
-
-      if [ -z "$RUNNER_CONTAINER" ]; then
-        mapfile -t RUNNER_CANDIDATES < <(
-          docker ps -q |
-            while read -r candidate; do
-              if [ "$(docker inspect -f '{{.Config.Hostname}}' "$candidate")" = "$RUNNER_HOSTNAME" ]; then
-                printf '%s\n' "$candidate"
-              fi
-            done
-        )
-
-        if [ "${#RUNNER_CANDIDATES[@]}" -eq 1 ]; then
-          RUNNER_CONTAINER="${RUNNER_CANDIDATES[0]}"
-        elif [ "${#RUNNER_CANDIDATES[@]}" -gt 1 ]; then
-          echo "::error::Multiple Docker containers use the runner hostname '$RUNNER_HOSTNAME'. Set the runner-container input explicitly."
-          exit 1
-        fi
-      fi
-
-      if [ -z "$RUNNER_CONTAINER" ]; then
-        echo "::error::Unable to identify the Docker container running the GitHub Actions runner. Set the runner-container input to its Docker name or ID."
-        exit 1
-      fi
-
-      if [ "$(docker inspect -f '{{.State.Running}}' "$RUNNER_CONTAINER" 2> /dev/null || echo false)" != "true" ]; then
-        echo "::error::The runner container '$RUNNER_CONTAINER' does not exist or is not running."
-        exit 1
-      fi
-
-      RUNNER_NETWORK_MODE="$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$RUNNER_CONTAINER")"
-      SOURCE_HOST="$CONTAINER_NAME"
-      SERVER_NETWORK_ARGS=(--network "$NETWORK_NAME")
-      echo "Using runner container '$RUNNER_CONTAINER' with Docker network mode '$RUNNER_NETWORK_MODE'"
-
-      docker rm -f "$CONTAINER_NAME" > /dev/null 2>&1 || true
-
-      if [ "$RUNNER_NETWORK_MODE" = "host" ]; then
-        # Both containers use the host namespace, so BaGetter is reachable from
-        # the runner through its own loopback interface.
-        SOURCE_HOST="127.0.0.1"
-        SERVER_NETWORK_ARGS=(--network host)
-      elif [[ "$RUNNER_NETWORK_MODE" == container:* ]]; then
-        # A container sharing another network namespace cannot be connected to
-        # an additional bridge. Run BaGetter in the runner's namespace instead.
-        SOURCE_HOST="127.0.0.1"
-        SERVER_NETWORK_ARGS=(--network "container:$RUNNER_CONTAINER")
-      else
-        if ! docker network inspect "$NETWORK_NAME" > /dev/null 2>&1; then
-          docker network create "$NETWORK_NAME" > /dev/null
-        fi
-
-        runner_is_connected() {
-          docker inspect -f '{{range $network, $_ := .NetworkSettings.Networks}}{{println $network}}{{end}}' "$RUNNER_CONTAINER" |
-            grep -Fxq "$NETWORK_NAME"
-        }
-
-        if ! runner_is_connected; then
-          if ! CONNECT_ERROR="$(docker network connect "$NETWORK_NAME" "$RUNNER_CONTAINER" 2>&1)"; then
-            echo "::error::Failed to connect runner container '$RUNNER_CONTAINER' to Docker network '$NETWORK_NAME'."
-            printf '%s\n' "$CONNECT_ERROR"
-            exit 1
-          fi
-        fi
-
-        if ! runner_is_connected; then
-          echo "::error::Runner container '$RUNNER_CONTAINER' is not attached to Docker network '$NETWORK_NAME'."
-          exit 1
-        fi
-      fi
-
-      SOURCE_URL="http://${SOURCE_HOST}:8080/v3/index.json"
-      READINESS_URL="http://${SOURCE_HOST}:8080/health"
-
-      docker build -t "$IMAGE_NAME" -f "$GITHUB_ACTION_PATH/Dockerfile" "$GITHUB_ACTION_PATH"
-
-      docker run -d \
-        --name "$CONTAINER_NAME" \
-        "${SERVER_NETWORK_ARGS[@]}" \
-        -e "ApiKey=${{ inputs.api-key }}" \
-        -e "Database__Type=Sqlite" \
-        -e "Database__ConnectionString=Data Source=/data/db/bagetter.db" \
-        -e "Search__Type=Database" \
-        -e "Storage__Type=GitHub" \
-        -e "Storage__Owner=${{ inputs.owner }}" \
-        -e "Storage__Repository=${{ inputs.repository }}" \
-        -e Storage__Token \
-        -e "Storage__Branch=${{ inputs.branch }}" \
-        -e "Storage__RootPath=${{ inputs.root-path }}" \
-        -e "Storage__WorkPath=/data/work" \
-        -e "Storage__ApiBaseUrl=${{ inputs.api-base-url }}" \
-        "$IMAGE_NAME" \
-        --urls "http://0.0.0.0:8080"
-
-      # BaGetter runs detached, so forward its startup and Git synchronization
-      # logs to the current GitHub Actions step while readiness is checked.
-      docker logs --follow "$CONTAINER_NAME" &
-      LOGS_PID=$!
-      stop_log_stream() {
-        kill "$LOGS_PID" > /dev/null 2>&1 || true
-        wait "$LOGS_PID" > /dev/null 2>&1 || true
-      }
-      trap stop_log_stream EXIT
-
-      for attempt in $(seq 1 120); do
-        if curl -fsS "$SOURCE_URL" > /dev/null 2>&1; then
-          # The Git health check forces the initial clone/update before NuGet
-          # starts its own 100-second request timeout.
-          READINESS_STATUS="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 180 "$READINESS_URL" || true)"
-          if [ "$READINESS_STATUS" = "200" ]; then
-            echo "source-url=$SOURCE_URL" >> "$GITHUB_OUTPUT"
-            echo "api-key=${{ inputs.api-key }}" >> "$GITHUB_OUTPUT"
-            echo "BaGetter is ready at $SOURCE_URL"
-            exit 0
-          fi
-        fi
-
-        if [ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER_NAME" 2> /dev/null || echo false)" != "true" ]; then
-          echo "BaGetter container exited before becoming ready"
-          docker ps || true
-          docker network inspect "$NETWORK_NAME" || true
-          docker logs "$CONTAINER_NAME" || true
-          exit 1
-        fi
-
-        sleep 1
-      done
-
-      echo "BaGetter did not become ready in time"
-      docker ps || true
-      docker network inspect "$NETWORK_NAME" || true
-      docker logs "$CONTAINER_NAME" || true
-      exit 1
+  using: node24
+  main: dist/main.js
+  post: dist/cleanup.js
+  post-if: always()

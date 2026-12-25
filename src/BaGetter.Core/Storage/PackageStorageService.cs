@@ -1,13 +1,14 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.Extensions.Logging;
 using NuGet.Versioning;
+using Serilog;
 
 namespace BaGetter.Core;
 
-public class PackageStorageService : IPackageStorageService
+public class PackageStorageService(IStorageService storage, ILogger logger) : IPackageStorageService, IAtomicPackageStorageService
 {
     private const string PackagesPathPrefix = "packages";
 
@@ -17,15 +18,25 @@ public class PackageStorageService : IPackageStorageService
     private const string ReadmeContentType = "text/markdown";
     private const string IconContentType = "image/xyz";
 
-    private readonly IStorageService _storage;
-    private readonly ILogger<PackageStorageService> _logger;
+    bool IAtomicPackageStorageService.Enabled => storage is IAtomicStorageService { Enabled: true };
 
-    public PackageStorageService(
-        IStorageService storage,
-        ILogger<PackageStorageService> logger)
+    Task<T> IAtomicPackageStorageService.ReadSnapshotAsync<T>(
+        Func<CancellationToken, Task<T>> read, CancellationToken cancellationToken) =>
+        ((IAtomicStorageService)storage).ReadSnapshotAsync(read, cancellationToken);
+
+    Task<StoragePutResult> IAtomicPackageStorageService.PublishAsync(
+        Package package, Stream archive, Stream nuspec, Stream readme, Stream icon, CancellationToken cancellationToken)
     {
-        _storage = storage ?? throw new ArgumentNullException(nameof(storage));
-        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        var id = package.Id.ToLowerInvariant();
+        var version = package.NormalizedVersionString.ToLowerInvariant();
+        var files = new List<StorageFile>
+        {
+            new(PackagePath(id, version), archive, PackageContentType),
+            new(NuspecPath(id, version), nuspec, NuspecContentType),
+        };
+        if (readme != null) files.Add(new(ReadmePath(id, version), readme, ReadmeContentType));
+        if (icon != null) files.Add(new(IconPath(id, version), icon, IconContentType));
+        return ((IAtomicStorageService)storage).PutBatchAsync(files, cancellationToken);
     }
 
     public async Task SavePackageContentAsync(
@@ -40,6 +51,14 @@ public class PackageStorageService : IPackageStorageService
         packageStream = packageStream ?? throw new ArgumentNullException(nameof(packageStream));
         nuspecStream = nuspecStream ?? throw new ArgumentNullException(nameof(nuspecStream));
 
+        if (this is IAtomicPackageStorageService { Enabled: true } atomic)
+        {
+            var published = await atomic.PublishAsync(package, packageStream, nuspecStream, readmeStream, iconStream, cancellationToken);
+            if (published != StoragePutResult.Success)
+                throw new InvalidOperationException($"Failed to store package {package.Id} {package.NormalizedVersionString}: {published}");
+            return;
+        }
+
         var lowercasedId = package.Id.ToLowerInvariant();
         var lowercasedNormalizedVersion = package.NormalizedVersionString.ToLowerInvariant();
 
@@ -48,42 +67,30 @@ public class PackageStorageService : IPackageStorageService
         var readmePath = ReadmePath(lowercasedId, lowercasedNormalizedVersion);
         var iconPath = IconPath(lowercasedId, lowercasedNormalizedVersion);
 
-        _logger.LogInformation(
-            "Storing package {PackageId} {PackageVersion} at {Path}...",
-            lowercasedId,
-            lowercasedNormalizedVersion,
-            packagePath);
+        logger.InterpolatedInformation(
+            $"Storing package {new { PackageId = lowercasedId }} {new { PackageVersion = lowercasedNormalizedVersion }} at {new { Path = packagePath }}...");
 
         // Store the package.
-        var result = await _storage.PutAsync(packagePath, packageStream, PackageContentType, cancellationToken);
+        var result = await storage.PutAsync(packagePath, packageStream, PackageContentType, cancellationToken);
         if (result == StoragePutResult.Conflict)
         {
             // TODO: This should be returned gracefully with an enum.
-            _logger.LogInformation(
-                "Could not store package {PackageId} {PackageVersion} at {Path} due to conflict",
-                lowercasedId,
-                lowercasedNormalizedVersion,
-                packagePath);
+            logger.InterpolatedInformation(
+                $"Could not store package {new { PackageId = lowercasedId }} {new { PackageVersion = lowercasedNormalizedVersion }} at {new { Path = packagePath }} due to conflict");
 
             throw new InvalidOperationException($"Failed to store package {lowercasedId} {lowercasedNormalizedVersion} due to conflict");
         }
 
         // Store the package's nuspec.
-        _logger.LogInformation(
-            "Storing package {PackageId} {PackageVersion} nuspec at {Path}...",
-            lowercasedId,
-            lowercasedNormalizedVersion,
-            nuspecPath);
+        logger.InterpolatedInformation(
+            $"Storing package {new { PackageId = lowercasedId }} {new { PackageVersion = lowercasedNormalizedVersion }} nuspec at {new { Path = nuspecPath }}...");
 
-        result = await _storage.PutAsync(nuspecPath, nuspecStream, NuspecContentType, cancellationToken);
+        result = await storage.PutAsync(nuspecPath, nuspecStream, NuspecContentType, cancellationToken);
         if (result == StoragePutResult.Conflict)
         {
             // TODO: This should be returned gracefully with an enum.
-            _logger.LogInformation(
-                "Could not store package {PackageId} {PackageVersion} nuspec at {Path} due to conflict",
-                lowercasedId,
-                lowercasedNormalizedVersion,
-                nuspecPath);
+            logger.InterpolatedInformation(
+                $"Could not store package {new { PackageId = lowercasedId }} {new { PackageVersion = lowercasedNormalizedVersion }} nuspec at {new { Path = nuspecPath }} due to conflict");
 
             throw new InvalidOperationException($"Failed to store package {lowercasedId} {lowercasedNormalizedVersion} nuspec due to conflict");
         }
@@ -91,21 +98,15 @@ public class PackageStorageService : IPackageStorageService
         // Store the package's readme, if one exists.
         if (readmeStream != null)
         {
-            _logger.LogInformation(
-                "Storing package {PackageId} {PackageVersion} readme at {Path}...",
-                lowercasedId,
-                lowercasedNormalizedVersion,
-                readmePath);
+            logger.InterpolatedInformation(
+                $"Storing package {new { PackageId = lowercasedId }} {new { PackageVersion = lowercasedNormalizedVersion }} readme at {new { Path = readmePath }}...");
 
-            result = await _storage.PutAsync(readmePath, readmeStream, ReadmeContentType, cancellationToken);
+            result = await storage.PutAsync(readmePath, readmeStream, ReadmeContentType, cancellationToken);
             if (result == StoragePutResult.Conflict)
             {
                 // TODO: This should be returned gracefully with an enum.
-                _logger.LogInformation(
-                    "Could not store package {PackageId} {PackageVersion} readme at {Path} due to conflict",
-                    lowercasedId,
-                    lowercasedNormalizedVersion,
-                    readmePath);
+                logger.InterpolatedInformation(
+                    $"Could not store package {new { PackageId = lowercasedId }} {new { PackageVersion = lowercasedNormalizedVersion }} readme at {new { Path = readmePath }} due to conflict");
 
                 throw new InvalidOperationException($"Failed to store package {lowercasedId} {lowercasedNormalizedVersion} readme due to conflict");
             }
@@ -114,30 +115,22 @@ public class PackageStorageService : IPackageStorageService
         // Store the package's icon, if one exists.
         if (iconStream != null)
         {
-            _logger.LogInformation(
-                "Storing package {PackageId} {PackageVersion} icon at {Path}...",
-                lowercasedId,
-                lowercasedNormalizedVersion,
-                iconPath);
+            logger.InterpolatedInformation(
+                $"Storing package {new { PackageId = lowercasedId }} {new { PackageVersion = lowercasedNormalizedVersion }} icon at {new { Path = iconPath }}...");
 
-            result = await _storage.PutAsync(iconPath, iconStream, IconContentType, cancellationToken);
+            result = await storage.PutAsync(iconPath, iconStream, IconContentType, cancellationToken);
             if (result == StoragePutResult.Conflict)
             {
                 // TODO: This should be returned gracefully with an enum.
-                _logger.LogInformation(
-                    "Could not store package {PackageId} {PackageVersion} icon at {Path} due to conflict",
-                    lowercasedId,
-                    lowercasedNormalizedVersion,
-                    iconPath);
+                logger.InterpolatedInformation(
+                    $"Could not store package {new { PackageId = lowercasedId }} {new { PackageVersion = lowercasedNormalizedVersion }} icon at {new { Path = iconPath }} due to conflict");
 
                 throw new InvalidOperationException($"Failed to store package {lowercasedId} {lowercasedNormalizedVersion} icon");
             }
         }
 
-        _logger.LogInformation(
-            "Finished storing package {PackageId} {PackageVersion}",
-            lowercasedId,
-            lowercasedNormalizedVersion);
+        logger.InterpolatedInformation(
+            $"Finished storing package {new { PackageId = lowercasedId }} {new { PackageVersion = lowercasedNormalizedVersion }}");
     }
 
     public async Task<Stream> GetPackageStreamAsync(string id, NuGetVersion version, CancellationToken cancellationToken)
@@ -170,10 +163,10 @@ public class PackageStorageService : IPackageStorageService
         var readmePath = ReadmePath(lowercasedId, lowercasedNormalizedVersion);
         var iconPath = IconPath(lowercasedId, lowercasedNormalizedVersion);
 
-        await _storage.DeleteAsync(packagePath, cancellationToken);
-        await _storage.DeleteAsync(nuspecPath, cancellationToken);
-        await _storage.DeleteAsync(readmePath, cancellationToken);
-        await _storage.DeleteAsync(iconPath, cancellationToken);
+        await storage.DeleteAsync(packagePath, cancellationToken);
+        await storage.DeleteAsync(nuspecPath, cancellationToken);
+        await storage.DeleteAsync(readmePath, cancellationToken);
+        await storage.DeleteAsync(iconPath, cancellationToken);
     }
 
     private async Task<Stream> GetStreamAsync(
@@ -188,7 +181,7 @@ public class PackageStorageService : IPackageStorageService
 
         try
         {
-            return await _storage.GetAsync(path, cancellationToken);
+            return await storage.GetAsync(path, cancellationToken);
         }
         catch (DirectoryNotFoundException)
         {
@@ -196,7 +189,7 @@ public class PackageStorageService : IPackageStorageService
             // on filesystems that are case sensitive. Handle this case to help
             // users migrate to the latest version of BaGetter.
             // See https://github.com/loic-sharma/BaGet/issues/298
-            _logger.LogError(
+            logger.Error(
                 $"Unable to find the '{PackagesPathPrefix}' folder. " +
                 "If you've recently upgraded BaGet, please make sure this folder starts with a lowercased letter. " +
                 "For more information, please see https://github.com/loic-sharma/BaGet/issues/298");
@@ -204,7 +197,7 @@ public class PackageStorageService : IPackageStorageService
         }
     }
 
-    private string PackagePath(string lowercasedId, string lowercasedNormalizedVersion)
+    internal static string PackagePath(string lowercasedId, string lowercasedNormalizedVersion)
     {
         return Path.Combine(
             PackagesPathPrefix,

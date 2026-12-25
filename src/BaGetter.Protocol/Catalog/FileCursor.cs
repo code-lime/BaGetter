@@ -4,7 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.Extensions.Logging;
+using Serilog;
 
 namespace BaGetter.Protocol.Catalog;
 
@@ -13,24 +13,15 @@ namespace BaGetter.Protocol.Catalog;
 /// The cursor value is written to the file as a JSON object.
 /// </summary>
 /// <remarks>Based off: <see href="https://github.com/NuGet/NuGet.Services.Metadata/blob/3a468fe534a03dcced897eb5992209fdd3c4b6c9/src/NuGet.Protocol.Catalog/FileCursor.cs"/></remarks>
-public class FileCursor : ICursor
+public class FileCursor(string path, ILogger logger) : ICursor
 {
-    private readonly string _path;
-    private readonly ILogger<FileCursor> _logger;
-
-    public FileCursor(string path, ILogger<FileCursor> logger)
-    {
-        _path = path ?? throw new ArgumentNullException(nameof(path));
-        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-    }
-
     public async Task<DateTimeOffset?> GetAsync(CancellationToken cancellationToken)
     {
         try
         {
-            using var file = File.OpenRead(_path);
+            using var file = File.OpenRead(path);
             var data = await JsonSerializer.DeserializeAsync<Data>(file, options: null, cancellationToken);
-            _logger.LogDebug("Read cursor value {cursor:O} from {path}.", data.Value, _path);
+            logger.InterpolatedDebug($"Read cursor value {new { Cursor = data.Value }:O} from {new { Path = path }}.");
             return data.Value;
         }
         catch (Exception e) when (e is FileNotFoundException || e is JsonException)
@@ -43,8 +34,8 @@ public class FileCursor : ICursor
     {
         var data = new Data { Value = value };
         var jsonString = JsonSerializer.Serialize(data);
-        File.WriteAllText(_path, jsonString);
-        _logger.LogDebug("Wrote cursor value {cursor:O} to {path}.", data.Value, _path);
+        File.WriteAllText(path, jsonString);
+        logger.InterpolatedDebug($"Wrote cursor value {new { Cursor = data.Value }:O} to {new { Path = path }}.");
         return Task.CompletedTask;
     }
 

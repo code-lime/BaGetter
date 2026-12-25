@@ -8,44 +8,35 @@ using NuGet.Versioning;
 namespace BaGetter.Core;
 
 /// <inheritdoc/>
-public class DefaultPackageMetadataService : IPackageMetadataService
+public class DefaultPackageMetadataService(
+    IPackageService packages,
+    RegistrationBuilder builder)
+    : IPackageMetadataService
 {
-    private readonly IPackageService _packages;
-    private readonly RegistrationBuilder _builder;
-
-    public DefaultPackageMetadataService(IPackageService packages, RegistrationBuilder builder)
-    {
-        ArgumentNullException.ThrowIfNull(packages);
-        ArgumentNullException.ThrowIfNull(builder);
-
-        _packages = packages;
-        _builder = builder;
-    }
-
     /// <inheritdoc/>
     public async Task<BaGetterRegistrationIndexResponse> GetRegistrationIndexOrNullAsync(string packageId, CancellationToken cancellationToken = default)
     {
-        var packages = await _packages.FindPackagesAsync(packageId, cancellationToken);
-        if (!packages.Any())
+        var packageVersions = await packages.FindPackagesAsync(packageId, cancellationToken);
+        if (!packageVersions.Any())
         {
             return null;
         }
 
-        return _builder.BuildIndex(
+        return builder.BuildIndex(
             new PackageRegistration(
                 packageId,
-                packages));
+                packageVersions));
     }
 
     /// <inheritdoc/>
     public async Task<RegistrationLeafResponse> GetRegistrationLeafOrNullAsync(string id, NuGetVersion version, CancellationToken cancellationToken = default)
     {
-        var package = await _packages.FindPackageOrNullAsync(id, version, cancellationToken);
+        var package = await packages.FindPackageOrNullAsync(id, version, cancellationToken);
         if (package == null)
         {
             return null;
         }
 
-        return _builder.BuildLeaf(package);
+        return builder.BuildLeaf(package);
     }
 }

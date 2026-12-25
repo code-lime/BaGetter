@@ -10,15 +10,8 @@ using Microsoft.AspNetCore.Mvc;
 namespace BaGetter.Web;
 
 [Authorize(AuthenticationSchemes = AuthenticationConstants.NugetBasicAuthenticationScheme, Policy = AuthenticationConstants.NugetUserPolicy)]
-public class SearchController : Controller
+public class SearchController(ISearchService searchService) : Controller
 {
-    private readonly ISearchService _searchService;
-
-    public SearchController(ISearchService searchService)
-    {
-        _searchService = searchService ?? throw new ArgumentNullException(nameof(searchService));
-    }
-
     public async Task<ActionResult<SearchResponse>> SearchAsync(
         [FromQuery(Name = "q")] string query = null,
         [FromQuery]int skip = 0,
@@ -42,7 +35,7 @@ public class SearchController : Controller
             Query = query ?? string.Empty,
         };
 
-        return await _searchService.SearchAsync(request, cancellationToken);
+        return await searchService.SearchAsync(request, cancellationToken);
     }
 
     public async Task<ActionResult<AutocompleteResponse>> AutocompleteAsync(
@@ -67,7 +60,7 @@ public class SearchController : Controller
                 PackageId = versionsQuery,
             };
 
-            return await _searchService.ListPackageVersionsAsync(request, cancellationToken);
+            return await searchService.ListPackageVersionsAsync(request, cancellationToken);
         }
         else
         {
@@ -81,7 +74,7 @@ public class SearchController : Controller
                 Query = autocompleteQuery,
             };
 
-            return await _searchService.AutocompleteAsync(request, cancellationToken);
+            return await searchService.AutocompleteAsync(request, cancellationToken);
         }
     }
 
@@ -94,6 +87,6 @@ public class SearchController : Controller
             return BadRequest();
         }
 
-        return await _searchService.FindDependentsAsync(packageId, cancellationToken);
+        return await searchService.FindDependentsAsync(packageId, cancellationToken);
     }
 }

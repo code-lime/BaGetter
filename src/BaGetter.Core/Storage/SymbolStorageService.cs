@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -6,16 +7,22 @@ using System.Threading.Tasks;
 
 namespace BaGetter.Core;
 
-public class SymbolStorageService : ISymbolStorageService
+public class SymbolStorageService(IStorageService storage) : ISymbolStorageService, IAtomicSymbolStorageService
 {
     private const string SymbolsPathPrefix = "symbols";
     private const string PdbContentType = "binary/octet-stream";
 
-    private readonly IStorageService _storage;
+    bool IAtomicSymbolStorageService.Enabled => storage is IAtomicStorageService { Enabled: true };
 
-    public SymbolStorageService(IStorageService storage)
+    Task<StoragePutResult> IAtomicSymbolStorageService.PublishAsync(
+        string packageId, NuGet.Versioning.NuGetVersion version,
+        IReadOnlyList<(string Filename, string Key, Stream Content)> symbols, CancellationToken cancellationToken)
     {
-        _storage = storage ?? throw new ArgumentNullException(nameof(storage));
+        var files = symbols.Select(pdb => new StorageFile(
+            GetPathForKey(pdb.Filename, pdb.Key), pdb.Content, PdbContentType)).ToArray();
+        var archive = PackageStorageService.PackagePath(
+            packageId.ToLowerInvariant(), version.ToNormalizedString().ToLowerInvariant());
+        return ((IAtomicStorageService)storage).PutBatchAsync(files, cancellationToken, archive);
     }
 
     public async Task SavePortablePdbContentAsync(
@@ -25,7 +32,7 @@ public class SymbolStorageService : ISymbolStorageService
         CancellationToken cancellationToken)
     {
         var path = GetPathForKey(filename, key);
-        var result = await _storage.PutAsync(path, pdbStream, PdbContentType, cancellationToken);
+        var result = await storage.PutAsync(path, pdbStream, PdbContentType, cancellationToken);
 
         if (result == StoragePutResult.Conflict)
         {
@@ -39,7 +46,7 @@ public class SymbolStorageService : ISymbolStorageService
 
         try
         {
-            return await _storage.GetAsync(path);
+            return await storage.GetAsync(path);
         }
         catch
         {

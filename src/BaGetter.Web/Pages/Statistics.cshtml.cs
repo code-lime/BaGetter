@@ -5,18 +5,11 @@ using Microsoft.Extensions.Options;
 
 namespace BaGetter.Web;
 
-public class StatisticsModel : PageModel
+public class StatisticsModel(IOptionsSnapshot<StatisticsOptions> options) : PageModel
 {
-    private readonly IOptionsSnapshot<StatisticsOptions> _options;
-
-    public StatisticsModel(IOptionsSnapshot<StatisticsOptions> options)
-    {
-        _options = options;
-    }
-
     public IActionResult OnGet()
     {
-        if (!_options.Value.EnableStatisticsPage) return NotFound();
+        if (!options.Value.EnableStatisticsPage) return NotFound();
 
         return Page();
     }

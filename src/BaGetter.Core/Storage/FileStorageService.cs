@@ -9,22 +9,13 @@ namespace BaGetter.Core;
 /// <summary>
 /// Stores content on disk.
 /// </summary>
-public class FileStorageService : IStorageService
+public class FileStorageService(IOptionsSnapshot<FileSystemStorageOptions> options)
+    : IStorageService
 {
     // See: https://github.com/dotnet/corefx/blob/master/src/Common/src/CoreLib/System/IO/Stream.cs#L35
     private const int DefaultCopyBufferSize = 81920;
 
-    private readonly string _storePath;
-
-    public FileStorageService(IOptionsSnapshot<FileSystemStorageOptions> options)
-    {
-        ArgumentNullException.ThrowIfNull(options);
-
-        // Resolve relative path components ('.'/'..') and ensure there is a trailing slash.
-        _storePath = Path.GetFullPath(options.Value.Path);
-        if (!_storePath.EndsWith(Path.DirectorySeparatorChar.ToString()))
-            _storePath += Path.DirectorySeparatorChar;
-    }
+    private readonly string _storePath = NormalizeStorePath(options.Value.Path);
 
     public Task<Stream> GetAsync(string path, CancellationToken cancellationToken = default)
     {
@@ -109,5 +100,13 @@ public class FileStorageService : IStorageService
         }
 
         return fullPath;
+    }
+
+    private static string NormalizeStorePath(string path)
+    {
+        var storePath = Path.GetFullPath(path);
+        return storePath.EndsWith(Path.DirectorySeparatorChar.ToString())
+            ? storePath
+            : storePath + Path.DirectorySeparatorChar;
     }
 }

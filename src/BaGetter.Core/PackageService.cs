@@ -3,43 +3,29 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.Extensions.Logging;
 using NuGet.Versioning;
+using Serilog;
 
 namespace BaGetter.Core;
 
-public class PackageService : IPackageService
+public class PackageService(
+    IPackageDatabase db,
+    IUpstreamClient upstream,
+    IPackageIndexingService indexer,
+    IEnumerable<IPackageStorageSynchronizer> storageSynchronizers,
+    ILogger logger)
+    : IPackageService
 {
-    private readonly IPackageDatabase _db;
-    private readonly IUpstreamClient _upstream;
-    private readonly IPackageIndexingService _indexer;
-    private readonly IEnumerable<IPackageStorageSynchronizer> _storageSynchronizers;
-    private readonly ILogger<PackageService> _logger;
-
-    public PackageService(
-        IPackageDatabase db,
-        IUpstreamClient upstream,
-        IPackageIndexingService indexer,
-        IEnumerable<IPackageStorageSynchronizer> storageSynchronizers,
-        ILogger<PackageService> logger)
-    {
-        _db = db ?? throw new ArgumentNullException(nameof(db));
-        _upstream = upstream ?? throw new ArgumentNullException(nameof(upstream));
-        _indexer = indexer ?? throw new ArgumentNullException(nameof(indexer));
-        _storageSynchronizers = storageSynchronizers ?? throw new ArgumentNullException(nameof(storageSynchronizers));
-        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-    }
-
     public async Task<IReadOnlyList<NuGetVersion>> FindPackageVersionsAsync(
         string id,
         CancellationToken cancellationToken)
     {
         await SyncPackageListAsync(id, cancellationToken);
 
-        var upstreamVersions = await _upstream.ListPackageVersionsAsync(id, cancellationToken);
+        var upstreamVersions = await upstream.ListPackageVersionsAsync(id, cancellationToken);
 
         // Merge the local package versions into the upstream package versions.
-        var localPackages = await _db.FindAsync(id, includeUnlisted: true, cancellationToken);
+        var localPackages = await db.FindAsync(id, includeUnlisted: true, cancellationToken);
         var localVersions = localPackages.Select(p => p.Version);
 
         if (!upstreamVersions.Any()) return localVersions.ToList();
@@ -52,9 +38,9 @@ public class PackageService : IPackageService
     {
         await SyncPackageListAsync(id, cancellationToken);
 
-        var upstreamPackages = await _upstream.ListPackagesAsync(id, cancellationToken);
+        var upstreamPackages = await upstream.ListPackagesAsync(id, cancellationToken);
 
-        var localPackages = await _db.FindAsync(id, includeUnlisted: true, cancellationToken);
+        var localPackages = await db.FindAsync(id, includeUnlisted: true, cancellationToken);
 
         if (!upstreamPackages.Any()) return localPackages;
         if (!localPackages.Any()) return upstreamPackages;
@@ -81,7 +67,7 @@ public class PackageService : IPackageService
             return null;
         }
 
-        return await _db.FindOrNullAsync(id, version, includeUnlisted: true, cancellationToken);
+        return await db.FindOrNullAsync(id, version, includeUnlisted: true, cancellationToken);
     }
 
     public async Task<bool> ExistsAsync(string id, NuGetVersion version, CancellationToken cancellationToken)
@@ -91,7 +77,7 @@ public class PackageService : IPackageService
 
     public async Task AddDownloadAsync(string packageId, NuGetVersion version, CancellationToken cancellationToken)
     {
-        await _db.AddDownloadAsync(packageId, version, cancellationToken);
+        await db.AddDownloadAsync(packageId, version, cancellationToken);
     }
 
     /// <summary>
@@ -105,85 +91,64 @@ public class PackageService : IPackageService
     {
         await SyncAsync(cancellationToken);
 
-        if (await _db.ExistsAsync(id, version, cancellationToken))
+        if (await db.ExistsAsync(id, version, cancellationToken))
         {
             return true;
         }
 
-        foreach (var storageSynchronizer in _storageSynchronizers)
+        foreach (var storageSynchronizer in storageSynchronizers)
         {
-            _logger.LogInformation(
-                "Package {PackageId} {PackageVersion} does not exist locally. Checking storage synchronizer {Synchronizer}...",
-                id,
-                version,
-                storageSynchronizer.GetType().Name);
+            logger.InterpolatedInformation(
+                $"Package {new { PackageId = id }} {new { PackageVersion = version }} does not exist locally. Checking storage synchronizer {new { Synchronizer = storageSynchronizer.GetType().Name }}...");
 
             try
             {
                 if (await storageSynchronizer.TrySyncPackageAsync(id, version, cancellationToken))
                 {
-                    _logger.LogInformation(
-                        "Finished indexing package {PackageId} {PackageVersion} from storage synchronizer {Synchronizer}",
-                        id,
-                        version,
-                        storageSynchronizer.GetType().Name);
+                    logger.InterpolatedInformation(
+                        $"Finished indexing package {new { PackageId = id }} {new { PackageVersion = version }} from storage synchronizer {new { Synchronizer = storageSynchronizer.GetType().Name }}");
 
                     return true;
                 }
             }
             catch (Exception e)
             {
-                _logger.LogError(
+                logger.InterpolatedError(
                     e,
-                    "Failed to index package {PackageId} {PackageVersion} from storage synchronizer {Synchronizer}",
-                    id,
-                    version,
-                    storageSynchronizer.GetType().Name);
+                    $"Failed to index package {new { PackageId = id }} {new { PackageVersion = version }} from storage synchronizer {new { Synchronizer = storageSynchronizer.GetType().Name }}");
             }
         }
 
-        var cacheFeedUrl = _upstream.GetServiceIndexUrl();
+        var cacheFeedUrl = upstream.GetServiceIndexUrl();
 
-        _logger.LogInformation(
-            "Package {PackageId} {PackageVersion} does not exist locally. Checking upstream feed ({cacheFeedUrl})...",
-            id,
-            version,
-            cacheFeedUrl);
+        logger.InterpolatedInformation(
+            $"Package {new { PackageId = id }} {new { PackageVersion = version }} does not exist locally. Checking upstream feed ({new { CacheFeedUrl = cacheFeedUrl }})...");
 
         try
         {
-            using var packageStream = await _upstream.DownloadPackageOrNullAsync(id, version, cancellationToken);
+            using var packageStream = await upstream.DownloadPackageOrNullAsync(id, version, cancellationToken);
             if (packageStream == null)
             {
-                _logger.LogWarning(
-                    "Upstream feed does not have package {PackageId} {PackageVersion}",
-                    id,
-                    version);
+                logger.InterpolatedWarning(
+                    $"Upstream feed does not have package {new { PackageId = id }} {new { PackageVersion = version }}");
                 return false;
             }
 
-            _logger.LogInformation(
-                "Downloaded package {PackageId} {PackageVersion}, indexing...",
-                id,
-                version);
+            logger.InterpolatedInformation(
+                $"Downloaded package {new { PackageId = id }} {new { PackageVersion = version }}, indexing...");
 
-            var result = await _indexer.IndexAsync(packageStream, cacheFeedUrl, cancellationToken);
+            var result = await indexer.IndexAsync(packageStream, cacheFeedUrl, cancellationToken);
 
-            _logger.LogInformation(
-                "Finished indexing package {PackageId} {PackageVersion} from upstream feed with result {Result}",
-                id,
-                version,
-                result);
+            logger.InterpolatedInformation(
+                $"Finished indexing package {new { PackageId = id }} {new { PackageVersion = version }} from upstream feed with result {new { Result = result }}");
 
             return result == PackageIndexingResult.Success;
         }
         catch (Exception e)
         {
-            _logger.LogError(
+            logger.InterpolatedError(
                 e,
-                "Failed to index package {PackageId} {PackageVersion} from upstream",
-                id,
-                version);
+                $"Failed to index package {new { PackageId = id }} {new { PackageVersion = version }} from upstream");
 
             return false;
         }
@@ -191,7 +156,7 @@ public class PackageService : IPackageService
 
     private async Task SyncAsync(CancellationToken cancellationToken)
     {
-        foreach (var storageSynchronizer in _storageSynchronizers)
+        foreach (var storageSynchronizer in storageSynchronizers)
         {
             try
             {
@@ -199,17 +164,16 @@ public class PackageService : IPackageService
             }
             catch (Exception e)
             {
-                _logger.LogError(
+                logger.InterpolatedError(
                     e,
-                    "Failed to refresh packages from storage synchronizer {Synchronizer}",
-                    storageSynchronizer.GetType().Name);
+                    $"Failed to refresh packages from storage synchronizer {new { Synchronizer = storageSynchronizer.GetType().Name }}");
             }
         }
     }
 
     private async Task SyncPackageListAsync(string id, CancellationToken cancellationToken)
     {
-        foreach (var storageSynchronizer in _storageSynchronizers)
+        foreach (var storageSynchronizer in storageSynchronizers)
         {
             try
             {
@@ -217,11 +181,9 @@ public class PackageService : IPackageService
             }
             catch (Exception e)
             {
-                _logger.LogError(
+                logger.InterpolatedError(
                     e,
-                    "Failed to refresh package list {PackageId} from storage synchronizer {Synchronizer}",
-                    id,
-                    storageSynchronizer.GetType().Name);
+                    $"Failed to refresh package list {new { PackageId = id }} from storage synchronizer {new { Synchronizer = storageSynchronizer.GetType().Name }}");
             }
         }
     }

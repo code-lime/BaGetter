@@ -379,7 +379,7 @@ public class PackageServiceTests
                 _upstream.Object,
                 _indexer.Object,
                 Array.Empty<IPackageStorageSynchronizer>(),
-                Mock.Of<ILogger<PackageService>>());
+                Mock.Of<Serilog.ILogger>());
         }
     }
 }

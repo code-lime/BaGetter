@@ -1,11 +1,18 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.IO;
+using System.Linq;
 using BaGetter.Core;
 using BaGetter.Database.Sqlite;
 using BaGetter.Git;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Serilog;
+using Serilog.Core;
+using Serilog.Events;
 using Xunit;
 
 namespace BaGetter.Tests;
@@ -79,6 +86,64 @@ public class HostIntegrationTests
     }
 
     [Fact]
+    public void ValidatesDependencyGraphAndResolvesSerilogLogger()
+    {
+        using var host = Program
+            .CreateHostBuilder(Array.Empty<string>())
+            .UseDefaultServiceProvider(options =>
+            {
+                options.ValidateOnBuild = true;
+                options.ValidateScopes = true;
+            })
+            .Build();
+
+        Assert.NotNull(host.Services.GetRequiredService<Serilog.ILogger>());
+    }
+
+    [Fact]
+    public void CapturesDirectAndFrameworkEventsAndWritesFile()
+    {
+        var logEvents = new ConcurrentQueue<LogEvent>();
+        var sink = new TestSink(logEvents);
+        var logDirectory = Path.Combine(Path.GetTempPath(), "BaGetterTests", Guid.NewGuid().ToString("N"));
+        var logPath = Path.Combine(logDirectory, "bagetter.log");
+        Directory.CreateDirectory(logDirectory);
+
+        try
+        {
+            using (var host = Program
+                       .CreateHostBuilder(Array.Empty<string>())
+                       .UseSerilog((_, _, configuration) => configuration
+                           .MinimumLevel.Verbose()
+                           .WriteTo.Sink(sink)
+                           .WriteTo.File(logPath))
+                       .Build())
+            {
+                var directLogger = host.Services.GetRequiredService<Serilog.ILogger>();
+                directLogger.Information("Startup event {StartupStage}", "Logging");
+
+                var frameworkLogger = host.Services
+                    .GetRequiredService<ILoggerFactory>()
+                    .CreateLogger("Microsoft.BaGetter.Tests");
+                frameworkLogger.LogWarning("Framework event {FrameworkValue}", 42);
+            }
+
+            var directEvent = logEvents.Single(logEvent => logEvent.MessageTemplate.Text == "Startup event {StartupStage}");
+            var frameworkEvent = logEvents.Single(logEvent => logEvent.MessageTemplate.Text == "Framework event {FrameworkValue}");
+
+            Assert.Equal(LogEventLevel.Information, directEvent.Level);
+            Assert.Equal("\"Logging\"", directEvent.Properties["StartupStage"].ToString());
+            Assert.Equal(LogEventLevel.Warning, frameworkEvent.Level);
+            Assert.Equal("42", frameworkEvent.Properties["FrameworkValue"].ToString());
+            Assert.Contains("Startup event", File.ReadAllText(logPath));
+        }
+        finally
+        {
+            Directory.Delete(logDirectory, recursive: true);
+        }
+    }
+
+    [Fact]
     public void ReturnsGitRepositoryStorage()
     {
         var provider = BuildServiceProvider(new Dictionary<string, string>
@@ -126,5 +191,10 @@ public class HostIntegrationTests
             .Build();
 
         return host.Services;
+    }
+
+    private sealed class TestSink(ConcurrentQueue<LogEvent> logEvents) : ILogEventSink
+    {
+        public void Emit(LogEvent logEvent) => logEvents.Enqueue(logEvent);
     }
 }

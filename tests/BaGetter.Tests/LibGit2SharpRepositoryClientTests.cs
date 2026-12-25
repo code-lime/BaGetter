@@ -89,7 +89,7 @@ public class LibGit2SharpRepositoryClientTests
 
         using var target = new LibGit2SharpRepositoryClient(
             Options.Create(options),
-            NullLogger<LibGit2SharpRepositoryClient>.Instance,
+            Serilog.Log.Logger,
             new GitRepositoryStatus());
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
 

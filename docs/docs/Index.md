@@ -25,7 +25,7 @@ You can run BaGetter on your preferred platform:
 - [On your computer](Installation/local.md)
 - [Docker](Installation/docker.md)
 - [Behind Windows IIS](Installation/iis-proxy.md)
-- [As a composite GitHub Action](https://github.com/bagetter/BaGetter/blob/main/action.yml)
+- [As a GitHub Action](https://github.com/code-lime/BaGetter#github-action)
 
 ## BaGetter SDK
 

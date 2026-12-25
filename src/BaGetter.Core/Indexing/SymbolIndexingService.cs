@@ -5,14 +5,18 @@ using System.Linq;
 using System.Reflection.Metadata;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.Extensions.Logging;
 using NuGet.Packaging;
+using Serilog;
 
 namespace BaGetter.Core;
 
 // Based off: https://github.com/NuGet/NuGetGallery/blob/master/src/NuGetGallery/Services/SymbolPackageUploadService.cs
 // Based off: https://github.com/NuGet/NuGet.Jobs/blob/master/src/Validation.Symbols/SymbolsValidatorService.cs#L44
-public class SymbolIndexingService : ISymbolIndexingService
+public class SymbolIndexingService(
+    IPackageDatabase packages,
+    ISymbolStorageService storage,
+    ILogger logger)
+    : ISymbolIndexingService
 {
     private static readonly HashSet<string> ValidSymbolPackageContentExtensions = new HashSet<string>
     {
@@ -23,20 +27,6 @@ public class SymbolIndexingService : ISymbolIndexingService
         ".rels",
         ".p7s"
     };
-
-    private readonly IPackageDatabase _packages;
-    private readonly ISymbolStorageService _storage;
-    private readonly ILogger<SymbolIndexingService> _logger;
-
-    public SymbolIndexingService(
-        IPackageDatabase packages,
-        ISymbolStorageService storage,
-        ILogger<SymbolIndexingService> logger)
-    {
-        _packages = packages ?? throw new ArgumentNullException(nameof(packages));
-        _storage = storage ?? throw new ArgumentNullException(nameof(storage));
-        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-    }
 
     public async Task<SymbolIndexingResult> IndexAsync(Stream stream, CancellationToken cancellationToken)
     {
@@ -53,8 +43,9 @@ public class SymbolIndexingService : ISymbolIndexingService
             var packageId = symbolPackage.NuspecReader.GetId();
             var packageVersion = symbolPackage.NuspecReader.GetVersion();
 
-            var package = await _packages.FindOrNullAsync(packageId, packageVersion, includeUnlisted: true, cancellationToken);
-            if (package == null)
+            var atomic = storage as IAtomicSymbolStorageService;
+            if (atomic?.Enabled != true &&
+                await packages.FindOrNullAsync(packageId, packageVersion, includeUnlisted: true, cancellationToken) == null)
             {
                 return SymbolIndexingResult.PackageNotFound;
             }
@@ -74,16 +65,29 @@ public class SymbolIndexingService : ISymbolIndexingService
             }
 
             // Persist the portable PDBs to storage.
+            if (atomic?.Enabled == true)
+            {
+                if (pdbs.Count == 0) return SymbolIndexingResult.InvalidSymbolPackage;
+                var published = await atomic.PublishAsync(
+                    packageId, packageVersion, pdbs.Select(pdb => (pdb.Filename, pdb.Key, pdb.Content)).ToArray(), cancellationToken);
+                return published switch
+                {
+                    StoragePutResult.MissingPackage => SymbolIndexingResult.PackageNotFound,
+                    StoragePutResult.Conflict => SymbolIndexingResult.InvalidSymbolPackage,
+                    _ => SymbolIndexingResult.Success,
+                };
+            }
+
             foreach (var pdb in pdbs)
             {
-                await _storage.SavePortablePdbContentAsync(pdb.Filename, pdb.Key, pdb.Content, cancellationToken);
+                await storage.SavePortablePdbContentAsync(pdb.Filename, pdb.Key, pdb.Content, cancellationToken);
             }
 
             return SymbolIndexingResult.Success;
         }
         catch (Exception e)
         {
-            _logger.LogError(e, "Unable to index symbol package due to exception");
+            logger.InterpolatedError(e, $"Unable to index symbol package due to exception");
             return SymbolIndexingResult.InvalidSymbolPackage;
         }
     }
@@ -136,7 +140,7 @@ public class SymbolIndexingService : ISymbolIndexingService
     {
         // TODO: Validate that the PDB has a corresponding DLL
         // See: https://github.com/NuGet/NuGet.Jobs/blob/master/src/Validation.Symbols/SymbolsValidatorService.cs#L170
-        Stream pdbStream = null;
+        FileStream pdbStream = null;
         PortablePdb result = null;
 
         try

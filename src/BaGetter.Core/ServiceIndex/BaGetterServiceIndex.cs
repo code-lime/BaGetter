@@ -6,15 +6,8 @@ using BaGetter.Protocol.Models;
 
 namespace BaGetter.Core;
 
-public class BaGetterServiceIndex : IServiceIndexService
+public class BaGetterServiceIndex(IUrlGenerator url) : IServiceIndexService
 {
-    private readonly IUrlGenerator _url;
-
-    public BaGetterServiceIndex(IUrlGenerator url)
-    {
-        _url = url ?? throw new ArgumentNullException(nameof(url));
-    }
-
     private static IEnumerable<ServiceIndexItem> BuildResource(string name, string url, params string[] versions)
     {
         foreach (var version in versions)
@@ -33,12 +26,12 @@ public class BaGetterServiceIndex : IServiceIndexService
     {
         var resources = new List<ServiceIndexItem>();
 
-        resources.AddRange(BuildResource("PackagePublish", _url.GetPackagePublishResourceUrl(), "2.0.0"));
-        resources.AddRange(BuildResource("SymbolPackagePublish", _url.GetSymbolPublishResourceUrl(), "4.9.0"));
-        resources.AddRange(BuildResource("SearchQueryService", _url.GetSearchResourceUrl(), "", "3.0.0-beta", "3.0.0-rc"));
-        resources.AddRange(BuildResource("RegistrationsBaseUrl", _url.GetPackageMetadataResourceUrl(), "", "3.0.0-rc", "3.0.0-beta"));
-        resources.AddRange(BuildResource("PackageBaseAddress", _url.GetPackageContentResourceUrl(), "3.0.0"));
-        resources.AddRange(BuildResource("SearchAutocompleteService", _url.GetAutocompleteResourceUrl(), "", "3.0.0-rc", "3.0.0-beta"));
+        resources.AddRange(BuildResource("PackagePublish", url.GetPackagePublishResourceUrl(), "2.0.0"));
+        resources.AddRange(BuildResource("SymbolPackagePublish", url.GetSymbolPublishResourceUrl(), "4.9.0"));
+        resources.AddRange(BuildResource("SearchQueryService", url.GetSearchResourceUrl(), "", "3.0.0-beta", "3.0.0-rc"));
+        resources.AddRange(BuildResource("RegistrationsBaseUrl", url.GetPackageMetadataResourceUrl(), "", "3.0.0-rc", "3.0.0-beta"));
+        resources.AddRange(BuildResource("PackageBaseAddress", url.GetPackageContentResourceUrl(), "3.0.0"));
+        resources.AddRange(BuildResource("SearchAutocompleteService", url.GetAutocompleteResourceUrl(), "", "3.0.0-rc", "3.0.0-beta"));
 
         var result = new ServiceIndexResponse
         {

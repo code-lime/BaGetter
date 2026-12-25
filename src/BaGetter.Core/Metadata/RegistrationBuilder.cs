@@ -5,17 +5,8 @@ using BaGetter.Protocol.Models;
 
 namespace BaGetter.Core;
 
-public class RegistrationBuilder
+public class RegistrationBuilder(IUrlGenerator url)
 {
-    private readonly IUrlGenerator _url;
-
-    public RegistrationBuilder(IUrlGenerator url)
-    {
-        ArgumentNullException.ThrowIfNull(url);
-
-        _url = url;
-    }
-
     public virtual BaGetterRegistrationIndexResponse BuildIndex(PackageRegistration registration)
     {
         ArgumentNullException.ThrowIfNull(registration);
@@ -27,7 +18,7 @@ public class RegistrationBuilder
         // Paged example: https://api.nuget.org/v3/registration3/fake/index.json
         return new BaGetterRegistrationIndexResponse
         {
-            RegistrationIndexUrl = _url.GetRegistrationIndexUrl(registration.PackageId),
+            RegistrationIndexUrl = url.GetRegistrationIndexUrl(registration.PackageId),
             Type = RegistrationIndexResponse.DefaultType,
             Count = 1,
             TotalDownloads = registration.Packages.Sum(p => p.Downloads),
@@ -35,7 +26,7 @@ public class RegistrationBuilder
             {
                 new BaGetterRegistrationIndexPage
                 {
-                    RegistrationPageUrl = _url.GetRegistrationIndexUrl(registration.PackageId),
+                    RegistrationPageUrl = url.GetRegistrationIndexUrl(registration.PackageId),
                     Count = registration.Packages.Count,
                     Lower = sortedPackages.First().Version.ToNormalizedString().ToLowerInvariant(),
                     Upper = sortedPackages.Last().Version.ToNormalizedString().ToLowerInvariant(),
@@ -55,17 +46,17 @@ public class RegistrationBuilder
             Type = RegistrationLeafResponse.DefaultType,
             Listed = package.Listed,
             Published = package.Published,
-            RegistrationLeafUrl = _url.GetRegistrationLeafUrl(id, version),
-            PackageContentUrl = _url.GetPackageDownloadUrl(id, version),
-            RegistrationIndexUrl = _url.GetRegistrationIndexUrl(id)
+            RegistrationLeafUrl = url.GetRegistrationLeafUrl(id, version),
+            PackageContentUrl = url.GetPackageDownloadUrl(id, version),
+            RegistrationIndexUrl = url.GetRegistrationIndexUrl(id)
         };
     }
 
     private BaGetRegistrationIndexPageItem ToRegistrationIndexPageItem(Package package) =>
         new BaGetRegistrationIndexPageItem
         {
-            RegistrationLeafUrl = _url.GetRegistrationLeafUrl(package.Id, package.Version),
-            PackageContentUrl = _url.GetPackageDownloadUrl(package.Id, package.Version),
+            RegistrationLeafUrl = url.GetRegistrationLeafUrl(package.Id, package.Version),
+            PackageContentUrl = url.GetPackageDownloadUrl(package.Id, package.Version),
             PackageMetadata = new BaGetterPackageMetadata
             {
                 PackageId = package.Id,
@@ -75,14 +66,14 @@ public class RegistrationBuilder
                 Downloads = package.Downloads,
                 HasReadme = package.HasReadme,
                 IconUrl = package.HasEmbeddedIcon
-                    ? _url.GetPackageIconDownloadUrl(package.Id, package.Version)
+                    ? url.GetPackageIconDownloadUrl(package.Id, package.Version)
                     : package.IconUrlString,
                 Language = package.Language,
                 LicenseUrl = package.LicenseUrlString,
                 Listed = package.Listed,
                 MinClientVersion = package.MinClientVersion,
                 ReleaseNotes = package.ReleaseNotes,
-                PackageContentUrl = _url.GetPackageDownloadUrl(package.Id, package.Version),
+                PackageContentUrl = url.GetPackageDownloadUrl(package.Id, package.Version),
                 PackageTypes = package.PackageTypes.Select(t => t.Name).ToList(),
                 ProjectUrl = package.ProjectUrlString,
                 RepositoryUrl = package.RepositoryUrlString,

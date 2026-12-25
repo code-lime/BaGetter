@@ -16,20 +16,13 @@ namespace BaGetter.Web;
 /// </summary>
 
 [Authorize(AuthenticationSchemes = AuthenticationConstants.NugetBasicAuthenticationScheme, Policy = AuthenticationConstants.NugetUserPolicy)]
-public class PackageMetadataController : Controller
+public class PackageMetadataController(IPackageMetadataService metadata) : Controller
 {
-    private readonly IPackageMetadataService _metadata;
-
-    public PackageMetadataController(IPackageMetadataService metadata)
-    {
-        _metadata = metadata ?? throw new ArgumentNullException(nameof(metadata));
-    }
-
     // GET v3/registration/{id}.json
     [HttpGet]
     public async Task<ActionResult<BaGetterRegistrationIndexResponse>> RegistrationIndexAsync(string id, CancellationToken cancellationToken)
     {
-        var index = await _metadata.GetRegistrationIndexOrNullAsync(id, cancellationToken);
+        var index = await metadata.GetRegistrationIndexOrNullAsync(id, cancellationToken);
         if (index == null)
         {
             return NotFound();
@@ -47,7 +40,7 @@ public class PackageMetadataController : Controller
             return NotFound();
         }
 
-        var leaf = await _metadata.GetRegistrationLeafOrNullAsync(id, nugetVersion, cancellationToken);
+        var leaf = await metadata.GetRegistrationLeafOrNullAsync(id, nugetVersion, cancellationToken);
         if (leaf == null)
         {
             return NotFound();

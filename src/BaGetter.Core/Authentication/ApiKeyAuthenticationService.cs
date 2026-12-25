@@ -7,27 +7,19 @@ using Microsoft.Extensions.Options;
 
 namespace BaGetter.Core;
 
-public class ApiKeyAuthenticationService : IAuthenticationService
+public class ApiKeyAuthenticationService(IOptionsSnapshot<BaGetterOptions> options)
+    : IAuthenticationService
 {
-    private readonly string _apiKey;
-    private readonly ApiKey[] _apiKeys;
-
-    public ApiKeyAuthenticationService(IOptionsSnapshot<BaGetterOptions> options)
-    {
-        ArgumentNullException.ThrowIfNull(options);
-
-        _apiKey = string.IsNullOrEmpty(options.Value.ApiKey) ? null : options.Value.ApiKey;
-        _apiKeys = options.Value.Authentication?.ApiKeys ?? [];
-    }
-
     public Task<bool> AuthenticateAsync(string apiKey, CancellationToken cancellationToken)
         => Task.FromResult(Authenticate(apiKey));
 
     private bool Authenticate(string apiKey)
     {
         // No authentication is necessary if there is no required API key.
-        if (_apiKey == null && (_apiKeys.Length == 0)) return true;
+        var apiKeyOption = string.IsNullOrEmpty(options.Value.ApiKey) ? null : options.Value.ApiKey;
+        var apiKeys = options.Value.Authentication?.ApiKeys ?? [];
+        if (apiKeyOption == null && apiKeys.Length == 0) return true;
 
-        return _apiKey == apiKey || _apiKeys.Any(x => x.Key.Equals(apiKey));
+        return apiKeyOption == apiKey || apiKeys.Any(x => x.Key.Equals(apiKey));
     }
 }

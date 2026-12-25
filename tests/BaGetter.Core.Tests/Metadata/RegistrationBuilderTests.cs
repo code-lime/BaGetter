@@ -39,13 +39,6 @@ public class RegistrationBuilderTests
     #endregion
 
     [Fact]
-    public void Ctor_UrlGeneratorIsNull_ShouldThrow()
-    {
-        // Act/Assert
-        var ex = Assert.Throws<ArgumentNullException>(() => new RegistrationBuilder(null));
-    }
-
-    [Fact]
     public void BuildIndex_PackageRegistrationIsNull_ShouldThrow()
     {
         // Arrange

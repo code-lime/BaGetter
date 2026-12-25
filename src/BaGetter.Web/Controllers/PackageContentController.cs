@@ -16,20 +16,11 @@ namespace BaGetter.Web;
 /// </summary>
 
 [Authorize(AuthenticationSchemes = AuthenticationConstants.NugetBasicAuthenticationScheme, Policy = AuthenticationConstants.NugetUserPolicy)]
-public class PackageContentController : Controller
+public class PackageContentController(IPackageContentService content) : Controller
 {
-    private readonly IPackageContentService _content;
-
-    public PackageContentController(IPackageContentService content)
-    {
-        ArgumentNullException.ThrowIfNull(content);
-
-        _content = content;
-    }
-
     public async Task<ActionResult<PackageVersionsResponse>> GetPackageVersionsAsync(string id, CancellationToken cancellationToken)
     {
-        var versions = await _content.GetPackageVersionsOrNullAsync(id, cancellationToken);
+        var versions = await content.GetPackageVersionsOrNullAsync(id, cancellationToken);
         if (versions == null)
         {
             return NotFound();
@@ -52,7 +43,7 @@ public class PackageContentController : Controller
             return NotFound();
         }
 
-        var packageStream = await _content.GetPackageContentStreamOrNullAsync(id, nugetVersion, cancellationToken);
+        var packageStream = await content.GetPackageContentStreamOrNullAsync(id, nugetVersion, cancellationToken);
         if (packageStream == null)
         {
             return NotFound();
@@ -68,7 +59,7 @@ public class PackageContentController : Controller
             return NotFound();
         }
 
-        var nuspecStream = await _content.GetPackageManifestStreamOrNullAsync(id, nugetVersion, cancellationToken);
+        var nuspecStream = await content.GetPackageManifestStreamOrNullAsync(id, nugetVersion, cancellationToken);
         if (nuspecStream == null)
         {
             return NotFound();
@@ -84,7 +75,7 @@ public class PackageContentController : Controller
             return NotFound();
         }
 
-        var readmeStream = await _content.GetPackageReadmeStreamOrNullAsync(id, nugetVersion, cancellationToken);
+        var readmeStream = await content.GetPackageReadmeStreamOrNullAsync(id, nugetVersion, cancellationToken);
         if (readmeStream == null)
         {
             return NotFound();
@@ -100,7 +91,7 @@ public class PackageContentController : Controller
             return NotFound();
         }
 
-        var iconStream = await _content.GetPackageIconStreamOrNullAsync(id, nugetVersion, cancellationToken);
+        var iconStream = await content.GetPackageIconStreamOrNullAsync(id, nugetVersion, cancellationToken);
         if (iconStream == null)
         {
             return NotFound();

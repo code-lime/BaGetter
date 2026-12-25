@@ -2,49 +2,23 @@ using System;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using NuGet.Packaging;
+using Serilog;
 
 namespace BaGetter.Core;
 
-public class PackageIndexingService : IPackageIndexingService
+public class PackageIndexingService(
+    IPackageDatabase packages,
+    IPackageStorageService storage,
+    IPackageDeletionService packageDeletionService,
+    ISearchIndexer search,
+    SystemTime time,
+    IOptionsSnapshot<BaGetterOptions> options,
+    IOptionsSnapshot<RetentionOptions> retentionOptions,
+    ILogger logger)
+    : IPackageIndexingService
 {
-    private readonly IPackageDatabase _packages;
-    private readonly IPackageStorageService _storage;
-    private readonly ISearchIndexer _search;
-    private readonly SystemTime _time;
-    private readonly IOptionsSnapshot<BaGetterOptions> _options;
-    private readonly IOptionsSnapshot<RetentionOptions> _retentionOptions;
-    private readonly ILogger<PackageIndexingService> _logger;
-    private readonly IPackageDeletionService _packageDeletionService;
-
-    public PackageIndexingService(
-        IPackageDatabase packages,
-        IPackageStorageService storage,
-        IPackageDeletionService packageDeletionService,
-        ISearchIndexer search,
-        SystemTime time,
-        IOptionsSnapshot<BaGetterOptions> options,
-        IOptionsSnapshot<RetentionOptions> retentionOptions,
-        ILogger<PackageIndexingService> logger)
-    {
-        _packages = packages ?? throw new ArgumentNullException(nameof(packages));
-        _storage = storage ?? throw new ArgumentNullException(nameof(storage));
-        _search = search ?? throw new ArgumentNullException(nameof(search));
-        _time = time ?? throw new ArgumentNullException(nameof(time));
-        _options = options ?? throw new ArgumentNullException(nameof(options));
-        _retentionOptions = retentionOptions ?? throw new ArgumentNullException(nameof(retentionOptions));
-        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-        _packageDeletionService = packageDeletionService ?? throw new ArgumentNullException(nameof(packageDeletionService));
-#pragma warning disable CS0618 // Type or member is obsolete
-        if (_options.Value.MaxVersionsPerPackage > 0)
-        {
-            _logger.LogError("MaxVersionsPerPackage is deprecated and is not used. Please use MaxMajorVersions, MaxMinorVersions, MaxPatchVersions, and MaxPrereleaseVersions instead.");
-        }
-#pragma warning restore CS0618 // Type or member is obsolete
-    }
-
     public Task<PackageIndexingResult> IndexAsync(Stream stream, CancellationToken cancellationToken = default)
     {
         return IndexAsync(stream, null, cancellationToken);
@@ -54,77 +28,80 @@ public class PackageIndexingService : IPackageIndexingService
     {
         // Try to extract all the necessary information from the package.
         Package package;
-        Stream nuspecStream;
-        Stream readmeStream;
-        Stream iconStream;
+        using var content = new ExtractedContent();
 
         try
         {
             using var packageReader = new PackageArchiveReader(packageStream, leaveStreamOpen: true);
             package = packageReader.GetPackageMetadata();
             package.CachedFrom = cacheFeedUrl;
-            package.Published = _time.UtcNow;
+            package.Published = time.UtcNow;
 
-            nuspecStream = await packageReader.GetNuspecAsync(cancellationToken);
-            nuspecStream = await nuspecStream.AsTemporaryFileStreamAsync(cancellationToken);
+            using var nuspec = await packageReader.GetNuspecAsync(cancellationToken);
+            content.Nuspec = await nuspec.AsTemporaryFileStreamAsync(cancellationToken);
 
             if (package.HasReadme)
             {
-                readmeStream = await packageReader.GetReadmeAsync(cancellationToken);
-                readmeStream = await readmeStream.AsTemporaryFileStreamAsync(cancellationToken);
-            }
-            else
-            {
-                readmeStream = null;
+                using var readme = await packageReader.GetReadmeAsync(cancellationToken);
+                content.Readme = await readme.AsTemporaryFileStreamAsync(cancellationToken);
             }
 
             if (package.HasEmbeddedIcon)
             {
-                iconStream = await packageReader.GetIconAsync(cancellationToken);
-                iconStream = await iconStream.AsTemporaryFileStreamAsync(cancellationToken);
-            }
-            else
-            {
-                iconStream = null;
+                using var icon = await packageReader.GetIconAsync(cancellationToken);
+                content.Icon = await icon.AsTemporaryFileStreamAsync(cancellationToken);
             }
         }
         catch (Exception e)
         {
-            _logger.LogError(e, "Uploaded package is invalid");
+            logger.InterpolatedError(e, $"Uploaded package is invalid");
 
             return PackageIndexingResult.InvalidPackage;
         }
 
-        // The package is well-formed. Ensure this is a new package.
-        if (await _packages.ExistsAsync(package.Id, package.Version, cancellationToken))
+        // The Git tree, not the request's potentially stale DbContext, decides duplicates.
+        // Publication also reconciles the index, including any intervening remote commits.
+        if (storage is IAtomicPackageStorageService { Enabled: true } atomic)
         {
-            if (_options.Value.AllowPackageOverwrites == PackageOverwriteAllowed.False ||
-                (_options.Value.AllowPackageOverwrites == PackageOverwriteAllowed.PrereleaseOnly && !package.IsPrerelease))
+            packageStream.Position = 0;
+            var published = await atomic.PublishAsync(
+                package, packageStream, content.Nuspec, content.Readme, content.Icon, cancellationToken);
+            return published switch
+            {
+                StoragePutResult.Success => PackageIndexingResult.Success,
+                StoragePutResult.AlreadyExists => PackageIndexingResult.PackageAlreadyExists,
+                _ => PackageIndexingResult.InvalidPackage,
+            };
+        }
+
+        // The package is well-formed. Ensure this is a new package.
+        if (await packages.ExistsAsync(package.Id, package.Version, cancellationToken))
+        {
+            if (options.Value.AllowPackageOverwrites == PackageOverwriteAllowed.False ||
+                (options.Value.AllowPackageOverwrites == PackageOverwriteAllowed.PrereleaseOnly && !package.IsPrerelease))
             {
                 return PackageIndexingResult.PackageAlreadyExists;
             }
 
-            await _packages.HardDeletePackageAsync(package.Id, package.Version, cancellationToken);
-            await _storage.DeleteAsync(package.Id, package.Version, cancellationToken);
+            await packages.HardDeletePackageAsync(package.Id, package.Version, cancellationToken);
+            await storage.DeleteAsync(package.Id, package.Version, cancellationToken);
         }
 
         // TODO: Add more package validations
         // TODO: Call PackageArchiveReader.ValidatePackageEntriesAsync
-        _logger.LogInformation(
-            "Validated package {PackageId} {PackageVersion}, persisting content to storage...",
-            package.Id,
-            package.NormalizedVersionString);
+        logger.InterpolatedInformation(
+            $"Validated package {new { PackageId = package.Id }} {new { PackageVersion = package.NormalizedVersionString }}, persisting content to storage...");
 
         try
         {
             packageStream.Position = 0;
 
-            await _storage.SavePackageContentAsync(
+            await storage.SavePackageContentAsync(
                 package,
                 packageStream,
-                nuspecStream,
-                readmeStream,
-                iconStream,
+                content.Nuspec,
+                content.Readme,
+                content.Icon,
                 cancellationToken);
         }
         catch (Exception e)
@@ -132,85 +109,82 @@ public class PackageIndexingService : IPackageIndexingService
             // This may happen due to concurrent pushes.
             // TODO: Make IPackageStorageService.SavePackageContentAsync return a result enum so this
             // can be properly handled.
-            _logger.LogError(
+            logger.InterpolatedError(
                 e,
-                "Failed to persist package {PackageId} {PackageVersion} content to storage",
-                package.Id,
-                package.NormalizedVersionString);
+                $"Failed to persist package {new { PackageId = package.Id }} {new { PackageVersion = package.NormalizedVersionString }} content to storage");
 
             throw;
         }
 
-        _logger.LogInformation(
-            "Persisted package {Id} {Version} content to storage, saving metadata to database...",
-            package.Id,
-            package.NormalizedVersionString);
+        logger.InterpolatedInformation(
+            $"Persisted package {new { Id = package.Id }} {new { Version = package.NormalizedVersionString }} content to storage, saving metadata to database...");
 
-        var result = await _packages.AddAsync(package, cancellationToken);
+        var result = await packages.AddAsync(package, cancellationToken);
         if (result == PackageAddResult.PackageAlreadyExists)
         {
-            _logger.LogWarning(
-                "Package {Id} {Version} metadata already exists in database",
-                package.Id,
-                package.NormalizedVersionString);
+            logger.InterpolatedWarning(
+                $"Package {new { Id = package.Id }} {new { Version = package.NormalizedVersionString }} metadata already exists in database");
 
             return PackageIndexingResult.PackageAlreadyExists;
         }
 
         if (result != PackageAddResult.Success)
         {
-            _logger.LogError($"Unknown {nameof(PackageAddResult)} value: {{PackageAddResult}}", result);
+            logger.InterpolatedError($"Unknown {nameof(PackageAddResult)} value: {new { PackageAddResult = result }}");
 
             throw new InvalidOperationException($"Unknown {nameof(PackageAddResult)} value: {result}");
         }
 
-        _logger.LogInformation(
-            "Successfully persisted package {Id} {Version} metadata to database. Indexing in search...",
-            package.Id,
-            package.NormalizedVersionString);
+        logger.InterpolatedInformation(
+            $"Successfully persisted package {new { Id = package.Id }} {new { Version = package.NormalizedVersionString }} metadata to database. Indexing in search...");
 
-        await _search.IndexAsync(package, cancellationToken);
+        await search.IndexAsync(package, cancellationToken);
 
-        if (_retentionOptions.Value.MaxMajorVersions.HasValue)
+        if (retentionOptions.Value.MaxMajorVersions.HasValue)
         {
             try
             {
-                _logger.LogInformation(
-                    "Deleting older packages for package {PackageId} {PackageVersion}",
-                    package.Id,
-                    package.NormalizedVersionString);
+                logger.InterpolatedInformation(
+                    $"Deleting older packages for package {new { PackageId = package.Id }} {new { PackageVersion = package.NormalizedVersionString }}");
 
-                var deleted = await _packageDeletionService.DeleteOldVersionsAsync(
+                var deleted = await packageDeletionService.DeleteOldVersionsAsync(
                     package,
-                    _retentionOptions.Value.MaxMajorVersions,
-                    _retentionOptions.Value.MaxMinorVersions,
-                    _retentionOptions.Value.MaxPatchVersions,
-                    _retentionOptions.Value.MaxPrereleaseVersions,
+                    retentionOptions.Value.MaxMajorVersions,
+                    retentionOptions.Value.MaxMinorVersions,
+                    retentionOptions.Value.MaxPatchVersions,
+                    retentionOptions.Value.MaxPrereleaseVersions,
                     cancellationToken);
                 if (deleted > 0)
                 {
-                    _logger.LogInformation(
-                        "Deleted {packages} older packages for package {PackageId} {PackageVersion}",
-                        deleted,
-                        package.Id,
-                        package.NormalizedVersionString);
+                    logger.InterpolatedInformation(
+                        $"Deleted {new { Packages = deleted }} older packages for package {new { PackageId = package.Id }} {new { PackageVersion = package.NormalizedVersionString }}");
                 }
             }
             catch (Exception e)
             {
-                _logger.LogError(
+                logger.InterpolatedError(
                     e,
-                    "Failed to cleanup older versions of package {PackageId} {PackageVersion}",
-                    package.Id,
-                    package.NormalizedVersionString);
+                    $"Failed to cleanup older versions of package {new { PackageId = package.Id }} {new { PackageVersion = package.NormalizedVersionString }}");
             }
         }
 
-        _logger.LogInformation(
-            "Successfully indexed package {Id} {Version} in search",
-            package.Id,
-            package.NormalizedVersionString);
+        logger.InterpolatedInformation(
+            $"Successfully indexed package {new { Id = package.Id }} {new { Version = package.NormalizedVersionString }} in search");
 
         return PackageIndexingResult.Success;
+    }
+
+    private sealed class ExtractedContent : IDisposable
+    {
+        public Stream Nuspec { get; set; }
+        public Stream Readme { get; set; }
+        public Stream Icon { get; set; }
+
+        public void Dispose()
+        {
+            Nuspec?.Dispose();
+            Readme?.Dispose();
+            Icon?.Dispose();
+        }
     }
 }

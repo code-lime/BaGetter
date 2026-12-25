@@ -4,16 +4,8 @@ on:
   # Triggers the workflow on push or pull request events but only for the main branch
   push:
     branches: [ main ]
-    paths-ignore:
-      - '.github/**'
-      - 'docs/**'
-      - '*.md'
   pull_request:
     branches: [ main ]
-    paths-ignore:
-      - '.github/**'
-      - 'docs/**'
-      - '*.md'
 
   # Allows you to run this workflow manually from the Actions tab
   workflow_dispatch:
@@ -37,10 +29,71 @@ jobs:
       run: dotnet restore
 
     - name: Build
-      run: dotnet build --no-restore
+      run: dotnet build --no-restore -warnaserror
 
     - name: Test
       run: dotnet test --no-build --verbosity normal
+
+  action-test:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4.1.1
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 24
+    - name: Test build key
+      run: node --test .github/scripts/build-key.test.cjs
+    - name: Install, build, and test the Action
+      working-directory: action
+      run: |
+        npm ci
+        npm run build
+        npm test
+        git ls-files --error-unmatch ../dist/main.js ../dist/cleanup.js ../dist/common.js
+        git diff --exit-code -- ../dist
+
+  ci-release:
+    if: github.repository == 'code-lime/BaGetter' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: [build, action-test, docker-smoke]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: ci-release-${{ github.repository }}
+      cancel-in-progress: false
+    steps:
+    - uses: actions/checkout@v4.1.1
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 24
+    - name: Calculate build key before restore
+      id: key
+      run: |
+        set -euo pipefail
+        key=$(node action/build-key.cjs)
+        mkdir "$RUNNER_TEMP/source-archive"
+        git archive HEAD | tar -x -C "$RUNNER_TEMP/source-archive"
+        archive_key=$(node "$RUNNER_TEMP/source-archive/action/build-key.cjs")
+        test "$key" = "$archive_key"
+        echo "key=$key" >> "$GITHUB_OUTPUT"
+    - uses: actions/setup-dotnet@v4.0.0
+      with:
+        global-json-file: global.json
+    - name: Publish self-contained server
+      run: dotnet publish src/BaGetter/BaGetter.csproj -c Release -r linux-x64 --self-contained true -warnaserror -o "$RUNNER_TEMP/bagetter-publish"
+    - name: Archive published server
+      run: |
+        set -euo pipefail
+        test -x "$RUNNER_TEMP/bagetter-publish/BaGetter"
+        mkdir -p "$RUNNER_TEMP/ci-release"
+        tar -C "$RUNNER_TEMP/bagetter-publish" -czf "$RUNNER_TEMP/ci-release/bagetter-linux-x64.tar.gz" .
+    - name: Smoke test archived server with local Git storage
+      run: bash .github/scripts/smoke-ci.sh
+    - name: Publish prerelease
+      env:
+        GH_TOKEN: ${{ github.token }}
+        BUILD_KEY: ${{ steps.key.outputs.key }}
+      run: bash .github/scripts/release-ci.sh
 
   docker-smoke:
     name: Docker smoke test

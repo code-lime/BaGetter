@@ -42,13 +42,6 @@ public class SearchResponseBuilderTests
     #endregion
 
     [Fact]
-    public void Ctor_UrlGeneratorIsNull_ShouldThrow()
-    {
-        // Act/Assert
-        var ex = Assert.Throws<ArgumentNullException>(() => new SearchResponseBuilder(null));
-    }
-
-    [Fact]
     public void BuildAutocomplete_DataIsEmpty_ShouldReturnEmptyResponse()
     {
         // Arrange

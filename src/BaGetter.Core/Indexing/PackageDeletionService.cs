@@ -3,34 +3,25 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using NuGet.Versioning;
+using Serilog;
 
 namespace BaGetter.Core;
 
-public class PackageDeletionService : IPackageDeletionService
+public class PackageDeletionService(
+    IPackageDatabase packages,
+    IPackageStorageService storage,
+    IOptionsSnapshot<BaGetterOptions> options,
+    ILogger logger)
+    : IPackageDeletionService
 {
-    private readonly IPackageDatabase _packages;
-    private readonly IPackageStorageService _storage;
-    private readonly BaGetterOptions _options;
-    private readonly ILogger<PackageDeletionService> _logger;
-
-    public PackageDeletionService(
-        IPackageDatabase packages,
-        IPackageStorageService storage,
-        IOptionsSnapshot<BaGetterOptions> options,
-        ILogger<PackageDeletionService> logger)
-    {
-        _packages = packages ?? throw new ArgumentNullException(nameof(packages));
-        _storage = storage ?? throw new ArgumentNullException(nameof(storage));
-        _options = options?.Value ?? throw new ArgumentNullException(nameof(options));
-        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-    }
-
     public async Task<bool> TryDeletePackageAsync(string id, NuGetVersion version, CancellationToken cancellationToken)
     {
-        switch (_options.PackageDeletionBehavior)
+        if (storage is IAtomicPackageStorageService { Enabled: true })
+            throw new NotSupportedException("The incremental Git index does not support package deletion.");
+
+        switch (options.Value.PackageDeletionBehavior)
         {
             case PackageDeletionBehavior.Unlist:
                 return await TryUnlistPackageAsync(id, version, cancellationToken);
@@ -39,59 +30,52 @@ public class PackageDeletionService : IPackageDeletionService
                 return await TryHardDeletePackageAsync(id, version, cancellationToken);
 
             default:
-                throw new InvalidOperationException($"Unknown deletion behavior '{_options.PackageDeletionBehavior}'");
+                throw new InvalidOperationException($"Unknown deletion behavior '{options.Value.PackageDeletionBehavior}'");
         }
     }
 
     private async Task<bool> TryUnlistPackageAsync(string id, NuGetVersion version, CancellationToken cancellationToken)
     {
-        _logger.LogInformation("Unlisting package {PackageId} {PackageVersion}...", id, version);
+        logger.InterpolatedInformation($"Unlisting package {new { PackageId = id }} {new { PackageVersion = version }}...");
 
-        if (!await _packages.UnlistPackageAsync(id, version, cancellationToken))
+        if (!await packages.UnlistPackageAsync(id, version, cancellationToken))
         {
-            _logger.LogWarning("Could not find package {PackageId} {PackageVersion}", id, version);
+            logger.InterpolatedWarning($"Could not find package {new { PackageId = id }} {new { PackageVersion = version }}");
 
             return false;
         }
 
-        _logger.LogInformation("Unlisted package {PackageId} {PackageVersion}", id, version);
+        logger.InterpolatedInformation($"Unlisted package {new { PackageId = id }} {new { PackageVersion = version }}");
 
         return true;
     }
 
     private async Task<bool> TryHardDeletePackageAsync(string id, NuGetVersion version, CancellationToken cancellationToken)
     {
-        _logger.LogInformation(
-            "Hard deleting package {PackageId} {PackageVersion} from the database...",
-            id,
-            version);
+        logger.InterpolatedInformation(
+            $"Hard deleting package {new { PackageId = id }} {new { PackageVersion = version }} from the database...");
 
-        var found = await _packages.HardDeletePackageAsync(id, version, cancellationToken);
+        var found = await packages.HardDeletePackageAsync(id, version, cancellationToken);
         if (!found)
         {
-            _logger.LogWarning(
-                "Could not find package {PackageId} {PackageVersion} in the database",
-                id,
-                version);
+            logger.InterpolatedWarning(
+                $"Could not find package {new { PackageId = id }} {new { PackageVersion = version }} in the database");
         }
 
         // Delete the package from storage. This is necessary even if the package isn't
         // in the database to ensure that the storage is consistent with the database.
-        _logger.LogInformation("Hard deleting package {PackageId} {PackageVersion} from storage...",
-            id,
-            version);
+        logger.InterpolatedInformation(
+            $"Hard deleting package {new { PackageId = id }} {new { PackageVersion = version }} from storage...");
 
-        await _storage.DeleteAsync(id, version, cancellationToken);
+        await storage.DeleteAsync(id, version, cancellationToken);
 
-        _logger.LogInformation(
-            "Hard deleted package {PackageId} {PackageVersion} from storage",
-            id,
-            version);
+        logger.InterpolatedInformation(
+            $"Hard deleted package {new { PackageId = id }} {new { PackageVersion = version }} from storage");
 
         return found;
     }
 
-    private static IList<NuGetVersion> GetValidVersions<S, T>(IEnumerable<NuGetVersion> versions, Func<NuGetVersion, S> getParent, Func<NuGetVersion,T> getSelector, int versionsToKeep)
+    private static List<NuGetVersion> GetValidVersions<S, T>(IEnumerable<NuGetVersion> versions, Func<NuGetVersion, S> getParent, Func<NuGetVersion,T> getSelector, int versionsToKeep)
             where S : IComparable<S>, IEquatable<S>
             where T : IComparable<T>, IEquatable<T>
     {
@@ -109,19 +93,22 @@ public class PackageDeletionService : IPackageDeletionService
 
     public async Task<int> DeleteOldVersionsAsync(Package package, uint? maxMajor, uint? maxMinor, uint? maxPatch, uint? maxPrerelease, CancellationToken cancellationToken)
     {
+        if (storage is IAtomicPackageStorageService { Enabled: true })
+            throw new NotSupportedException("The incremental Git index does not support retention.");
+
         // list all versions of the package
-        var packages = await _packages.FindAsync(package.Id, includeUnlisted: true, cancellationToken);
-        if (packages is null || packages.Count <= maxMajor) return 0;
+        var packageVersions = await packages.FindAsync(package.Id, includeUnlisted: true, cancellationToken);
+        if (packageVersions is null || packageVersions.Count <= maxMajor) return 0;
 
         var goodVersions = new HashSet<NuGetVersion>();
 
         if (maxMajor.HasValue)
         {
-            goodVersions = GetValidVersions(packages.Select(t => t.Version), v => 0, v => v.Major, (int)maxMajor).ToHashSet();
+            goodVersions = GetValidVersions(packageVersions.Select(t => t.Version), v => 0, v => v.Major, (int)maxMajor).ToHashSet();
         }
         else
         {
-            goodVersions = packages.Select(p => p.Version).ToHashSet();
+            goodVersions = packageVersions.Select(p => p.Version).ToHashSet();
         }
 
         if (maxMinor.HasValue)
@@ -136,14 +123,14 @@ public class PackageDeletionService : IPackageDeletionService
 
         if (maxPrerelease.HasValue)
         {
-            var allPreReleaseValidVersions = GetValidPrereleaseVersions(packages.Where(p => goodVersions.Contains(p.Version)).ToList(), maxPrerelease.Value);
+            var allPreReleaseValidVersions = GetValidPrereleaseVersions(packageVersions.Where(p => goodVersions.Contains(p.Version)).ToList(), maxPrerelease.Value);
 
             goodVersions.RemoveWhere(v => v.IsPrerelease);
             goodVersions.UnionWith(allPreReleaseValidVersions);
         }
 
         // sort by version and take everything except the last maxPackages
-        var versionsToDelete = packages.Where(p => !goodVersions.Contains(p.Version)).ToList();
+        var versionsToDelete = packageVersions.Where(p => !goodVersions.Contains(p.Version)).ToList();
 
         var deleted = 0;
         foreach (var version in versionsToDelete)
@@ -220,7 +207,7 @@ public class PackageDeletionService : IPackageDeletionService
             }
             else
             {
-                _logger.LogWarning("Could not parse build number from prerelease label {PrereleaseLabel} - prerelease number is expected to be like 2.3.4-alpha.1 where 1 is prerelease", nuGetVersion);
+                logger.InterpolatedWarning($"Could not parse build number from prerelease label {new { PrereleaseLabel = nuGetVersion }} - prerelease number is expected to be like 2.3.4-alpha.1 where 1 is prerelease");
             }
         }
         return null;

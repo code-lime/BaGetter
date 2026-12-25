@@ -12,6 +12,7 @@ public static class GitRepositoryApplicationExtensions
     {
         app.Services.AddBaGetterOptions<GitRepositoryOptions>(nameof(BaGetterOptions.Storage));
         app.Services.AddSingleton<GitRepositoryStatus>();
+        app.Services.AddSingleton<GitIndexCoordinator>();
         app.Services.AddSingleton<IProgress<GitRepositoryProgress>>(provider =>
             provider.GetRequiredService<GitRepositoryStatus>());
         app.Services.AddSingleton<IGitRepositoryClient, LibGit2SharpRepositoryClient>();

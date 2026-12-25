@@ -20,23 +20,6 @@ public class DefaultPackageMetadataServiceTests
     }
 
     [Fact]
-    public void Ctor_PackageServiceIsNull_ShouldThrow()
-    {
-        // Act/Assert
-        var ex = Assert.Throws<ArgumentNullException>(() => new DefaultPackageMetadataService(null, _registrationBuilder));
-    }
-
-    [Fact]
-    public void Ctor_RegistrationBuilderIsNull_ShouldThrow()
-    {
-        // Arrange
-        var packageService = new Mock<IPackageService>();
-
-        // Act/Assert
-        var ex = Assert.Throws<ArgumentNullException>(() => new DefaultPackageMetadataService(packageService.Object, null));
-    }
-
-    [Fact]
     public async Task GetRegistrationIndexOrNullAsync_PackageFindsNoPackages_ShouldReturnNullAsync()
     {
         // Arrange

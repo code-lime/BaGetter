@@ -6,30 +6,20 @@ using System.Threading;
 using System.Threading.Tasks;
 using BaGetter.Protocol;
 using BaGetter.Protocol.Models;
-using Microsoft.Extensions.Logging;
 using NuGet.Versioning;
+using Serilog;
 
 namespace BaGetter.Core;
 
 /// <summary>
 /// The mirroring client for a NuGet server that uses the V3 protocol.
 /// </summary>
-public class V3UpstreamClient : IUpstreamClient
+public class V3UpstreamClient(NuGetClient client, ILogger logger) : IUpstreamClient
 {
-    private readonly NuGetClient _client;
-    private readonly ILogger<V3UpstreamClient> _logger;
     private static readonly char[] AuthorSeparator = [',', ';', '\t', '\n', '\r'];
     private static readonly char[] TagSeparator = [' '];
 
-    public V3UpstreamClient(NuGetClient client, ILogger<V3UpstreamClient> logger)
-    {
-        ArgumentNullException.ThrowIfNull(client);
-        ArgumentNullException.ThrowIfNull(logger);
-
-        _client = client;
-        _logger = logger;
-    }
-    public string GetServiceIndexUrl() => _client.ServiceIndexUrl;
+    public string GetServiceIndexUrl() => client.ServiceIndexUrl;
 
     public async Task<Stream> DownloadPackageOrNullAsync(
         string id,
@@ -38,7 +28,7 @@ public class V3UpstreamClient : IUpstreamClient
     {
         try
         {
-            using var downloadStream = await _client.DownloadPackageAsync(id, version, cancellationToken);
+            using var downloadStream = await client.DownloadPackageAsync(id, version, cancellationToken);
             return await downloadStream.AsTemporaryFileStreamAsync(cancellationToken);
         }
         catch (PackageNotFoundException)
@@ -47,11 +37,9 @@ public class V3UpstreamClient : IUpstreamClient
         }
         catch (Exception e)
         {
-            _logger.LogError(
+            logger.InterpolatedError(
                 e,
-                "Failed to download {PackageId} {PackageVersion} from upstream",
-                id,
-                version);
+                $"Failed to download {new { PackageId = id }} {new { PackageVersion = version }} from upstream");
             return null;
         }
     }
@@ -62,13 +50,13 @@ public class V3UpstreamClient : IUpstreamClient
     {
         try
         {
-            var packages = await _client.GetPackageMetadataAsync(id, cancellationToken);
+            var packages = await client.GetPackageMetadataAsync(id, cancellationToken);
 
             return packages.Select(ToPackage).ToList();
         }
         catch (Exception e)
         {
-            _logger.LogError(e, "Failed to mirror {PackageId}'s upstream metadata", id);
+            logger.InterpolatedError(e, $"Failed to mirror {new { PackageId = id }}'s upstream metadata");
             return new List<Package>();
         }
     }
@@ -79,11 +67,11 @@ public class V3UpstreamClient : IUpstreamClient
     {
         try
         {
-            return await _client.ListPackageVersionsAsync(id, includeUnlisted: true, cancellationToken);
+            return await client.ListPackageVersionsAsync(id, includeUnlisted: true, cancellationToken);
         }
         catch (Exception e)
         {
-            _logger.LogError(e, "Failed to mirror {PackageId}'s upstream versions", id);
+            logger.InterpolatedError(e, $"Failed to mirror {new { PackageId = id }}'s upstream versions");
             return new List<NuGetVersion>();
         }
     }

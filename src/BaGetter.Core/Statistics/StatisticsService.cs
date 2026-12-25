@@ -8,15 +8,8 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace BaGetter.Core.Statistics;
 
-public class StatisticsService : IStatisticsService
+public class StatisticsService(IServiceProvider serviceProvider) : IStatisticsService
 {
-    private readonly IServiceProvider _serviceProvider;
-
-    public StatisticsService(IServiceProvider serviceProvider)
-    {
-        _serviceProvider = serviceProvider;
-    }
-
     public async Task<int> GetPackagesTotalAmount()
     {
         var (scope, dbContext) = GetDbContext();
@@ -35,7 +28,7 @@ public class StatisticsService : IStatisticsService
 
     public IEnumerable<string> GetKnownServices()
     {
-        using var newScope = _serviceProvider.CreateScope();
+        using var newScope = serviceProvider.CreateScope();
         var configuration = newScope.ServiceProvider.GetRequiredService<IConfiguration>();
         var servicesNames = new List<string>();
 
@@ -55,7 +48,7 @@ public class StatisticsService : IStatisticsService
     /// <returns>A tuple of <see cref="IServiceScope"/> and <see cref="IContext"/>.</returns>
     private (IServiceScope, IContext) GetDbContext()
     {
-        var newScope = _serviceProvider.CreateScope();
+        var newScope = serviceProvider.CreateScope();
         var dbContext = newScope.ServiceProvider.GetRequiredService<IContext>();
 
         return (newScope, dbContext);

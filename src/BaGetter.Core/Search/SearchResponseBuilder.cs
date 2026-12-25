@@ -5,17 +5,8 @@ using BaGetter.Protocol.Models;
 
 namespace BaGetter.Core;
 
-public class SearchResponseBuilder : ISearchResponseBuilder
+public class SearchResponseBuilder(IUrlGenerator url) : ISearchResponseBuilder
 {
-    private readonly IUrlGenerator _url;
-
-    public SearchResponseBuilder(IUrlGenerator url)
-    {
-        ArgumentNullException.ThrowIfNull(url);
-
-        _url = url;
-    }
-
     public SearchResponse BuildSearch(IReadOnlyList<PackageRegistration> packageRegistrations)
     {
         var result = new List<SearchResult>();
@@ -25,7 +16,7 @@ public class SearchResponseBuilder : ISearchResponseBuilder
             var versions = packageRegistration.Packages.OrderByDescending(p => p.Version).ToList();
             var latest = versions.First();
             var iconUrl = latest.HasEmbeddedIcon
-                ? _url.GetPackageIconDownloadUrl(latest.Id, latest.Version)
+                ? url.GetPackageIconDownloadUrl(latest.Id, latest.Version)
                 : latest.IconUrlString;
 
             result.Add(new SearchResult
@@ -37,7 +28,7 @@ public class SearchResponseBuilder : ISearchResponseBuilder
                 IconUrl = iconUrl,
                 LicenseUrl = latest.LicenseUrlString,
                 ProjectUrl = latest.ProjectUrlString,
-                RegistrationIndexUrl = _url.GetRegistrationIndexUrl(latest.Id),
+                RegistrationIndexUrl = url.GetRegistrationIndexUrl(latest.Id),
                 Summary = latest.Summary,
                 Tags = latest.Tags,
                 Title = latest.Title,
@@ -45,7 +36,7 @@ public class SearchResponseBuilder : ISearchResponseBuilder
                 Versions = versions
                     .Select(p => new SearchResultVersion
                     {
-                        RegistrationLeafUrl = _url.GetRegistrationLeafUrl(p.Id, p.Version),
+                        RegistrationLeafUrl = url.GetRegistrationLeafUrl(p.Id, p.Version),
                         Version = p.Version.ToFullString(),
                         Downloads = p.Downloads,
                     })
@@ -57,7 +48,7 @@ public class SearchResponseBuilder : ISearchResponseBuilder
         {
             TotalHits = result.Count,
             Data = result,
-            Context = SearchContext.Default(_url.GetPackageMetadataResourceUrl()),
+            Context = SearchContext.Default(url.GetPackageMetadataResourceUrl()),
         };
     }
 

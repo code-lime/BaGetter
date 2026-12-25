@@ -14,19 +14,12 @@ namespace BaGetter.Web;
 /// </summary>
 
 [Authorize(AuthenticationSchemes = AuthenticationConstants.NugetBasicAuthenticationScheme, Policy = AuthenticationConstants.NugetUserPolicy)]
-public class ServiceIndexController : Controller
+public class ServiceIndexController(IServiceIndexService serviceIndex) : Controller
 {
-    private readonly IServiceIndexService _serviceIndex;
-
-    public ServiceIndexController(IServiceIndexService serviceIndex)
-    {
-        _serviceIndex = serviceIndex ?? throw new ArgumentNullException(nameof(serviceIndex));
-    }
-
     // GET v3/index
     [HttpGet]
     public async Task<ServiceIndexResponse> GetAsync(CancellationToken cancellationToken)
     {
-        return await _serviceIndex.GetAsync(cancellationToken);
+        return await serviceIndex.GetAsync(cancellationToken);
     }
 }

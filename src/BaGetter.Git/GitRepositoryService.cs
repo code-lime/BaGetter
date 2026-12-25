@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -8,38 +9,32 @@ using Microsoft.Extensions.Options;
 
 namespace BaGetter.Git;
 
-public class GitRepositoryService : IStorageService
+public class GitRepositoryService(
+    IOptionsSnapshot<GitRepositoryOptions> options,
+    IGitRepositoryClient client,
+    GitIndexCoordinator coordinator = null)
+    : IStorageService, IAtomicStorageService
 {
     private const int DefaultCopyBufferSize = 81920;
     private const long MaxGitFileSize = 100L * 1024L * 1024L;
 
-    private readonly IGitRepositoryClient _client;
-    private readonly string _rootPath;
-    private readonly string _commitMessagePrefix;
+    private readonly string _rootPath = NormalizeRootPath(options.Value.RootPath);
 
-    public GitRepositoryService(
-        IOptionsSnapshot<GitRepositoryOptions> options,
-        IGitRepositoryClient client)
-    {
-        ArgumentNullException.ThrowIfNull(options);
-        ArgumentNullException.ThrowIfNull(client);
+    public bool Enabled => options.Value.UseIncrementalIndex;
 
-        _client = client;
-        _rootPath = NormalizeRootPath(options.Value.RootPath);
-        _commitMessagePrefix = string.IsNullOrWhiteSpace(options.Value.CommitMessagePrefix)
-            ? "BaGetter storage"
-            : options.Value.CommitMessagePrefix.Trim();
-    }
+    public Task<T> ReadSnapshotAsync<T>(Func<CancellationToken, Task<T>> read, CancellationToken cancellationToken) =>
+        coordinator.ReadSnapshotAsync(read, cancellationToken);
 
     public async Task DeleteAsync(string path, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        if (Enabled) throw new NotSupportedException("The incremental Git index does not support deletion.");
 
         var repositoryPath = GetRepositoryPath(path);
 
-        await _client.DeleteFileAsync(
+        await client.DeleteFileAsync(
             repositoryPath,
-            $"{_commitMessagePrefix}: delete {repositoryPath}",
+            $"{GetCommitMessagePrefix(options.Value.CommitMessagePrefix)}: delete {repositoryPath}",
             cancellationToken);
     }
 
@@ -47,7 +42,8 @@ public class GitRepositoryService : IStorageService
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        var content = await _client.GetFileAsync(GetRepositoryPath(path), cancellationToken);
+        var repositoryPath = GetRepositoryPath(path);
+        var content = await client.GetFileAsync(repositoryPath, cancellationToken);
         if (content == null)
         {
             return null;
@@ -76,6 +72,11 @@ public class GitRepositoryService : IStorageService
 
         cancellationToken.ThrowIfCancellationRequested();
 
+        if (Enabled)
+        {
+            return await PutBatchAsync([new StorageFile(path, content, contentType)], cancellationToken);
+        }
+
         if (content.CanSeek && content.Length > MaxGitFileSize)
         {
             return StoragePutResult.Conflict;
@@ -92,11 +93,40 @@ public class GitRepositoryService : IStorageService
 
         var uploadedBytes = seekableContent.ToArray();
 
-        return await _client.PutFileAsync(
+        return await client.PutFileAsync(
             repositoryPath,
             uploadedBytes,
-            $"{_commitMessagePrefix}: add {repositoryPath}",
+            $"{GetCommitMessagePrefix(options.Value.CommitMessagePrefix)}: add {repositoryPath}",
             cancellationToken);
+    }
+
+    public async Task<StoragePutResult> PutBatchAsync(
+        IReadOnlyList<StorageFile> files, CancellationToken cancellationToken, string requiredPackagePath = null)
+    {
+        if (!Enabled) throw new NotSupportedException("Batch publication requires the incremental Git index.");
+        ArgumentNullException.ThrowIfNull(files);
+        if (files.Count == 0) throw new ArgumentException("At least one file is required.", nameof(files));
+
+        var contents = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        foreach (var file in files)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ArgumentNullException.ThrowIfNull(file.Content);
+            if (string.IsNullOrEmpty(file.ContentType)) throw new ArgumentException("Content type is required", nameof(files));
+            if (file.Content.CanSeek && file.Content.Length > MaxGitFileSize) return StoragePutResult.Conflict;
+
+            var path = GetRepositoryPath(file.Path);
+            using var buffer = new MemoryStream();
+            await file.Content.CopyToAsync(buffer, DefaultCopyBufferSize, cancellationToken);
+            if (buffer.Length > MaxGitFileSize) return StoragePutResult.Conflict;
+            var bytes = buffer.ToArray();
+            if (!contents.TryAdd(path, bytes) && !contents[path].AsSpan().SequenceEqual(bytes))
+                return StoragePutResult.Conflict;
+        }
+
+        var message = $"{GetCommitMessagePrefix(options.Value.CommitMessagePrefix)}: add {contents.Keys.First()}";
+        return await client.PutBatchAsync(contents, message, cancellationToken,
+            requiredPackagePath == null ? null : GetRepositoryPath(requiredPackagePath));
     }
 
     private string GetRepositoryPath(string path)
@@ -140,5 +170,10 @@ public class GitRepositoryService : IStorageService
 
         return normalizedPath;
     }
+
+    private static string GetCommitMessagePrefix(string configuredPrefix) =>
+        string.IsNullOrWhiteSpace(configuredPrefix)
+            ? "BaGetter storage"
+            : configuredPrefix.Trim();
 
 }

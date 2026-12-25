@@ -7,21 +7,15 @@ using NuGet.Versioning;
 namespace BaGetter.Web;
 
 // TODO: This should validate the "Host" header against known valid values
-public class BaGetterUrlGenerator : IUrlGenerator
+public class BaGetterUrlGenerator(
+    IHttpContextAccessor httpContextAccessor,
+    LinkGenerator linkGenerator)
+    : IUrlGenerator
 {
-    private readonly IHttpContextAccessor _httpContextAccessor;
-    private readonly LinkGenerator _linkGenerator;
-
-    public BaGetterUrlGenerator(IHttpContextAccessor httpContextAccessor, LinkGenerator linkGenerator)
-    {
-        _httpContextAccessor = httpContextAccessor ?? throw new ArgumentNullException(nameof(httpContextAccessor));
-        _linkGenerator = linkGenerator ?? throw new ArgumentNullException(nameof(linkGenerator));
-    }
-
     public string GetServiceIndexUrl()
     {
-        return _linkGenerator.GetUriByRouteValues(
-            _httpContextAccessor.HttpContext,
+        return linkGenerator.GetUriByRouteValues(
+            httpContextAccessor.HttpContext,
             Routes.IndexRouteName,
             values: null);
     }
@@ -38,40 +32,40 @@ public class BaGetterUrlGenerator : IUrlGenerator
 
     public string GetPackagePublishResourceUrl()
     {
-        return _linkGenerator.GetUriByRouteValues(
-            _httpContextAccessor.HttpContext,
+        return linkGenerator.GetUriByRouteValues(
+            httpContextAccessor.HttpContext,
             Routes.UploadPackageRouteName,
             values: null);
     }
 
     public string GetSymbolPublishResourceUrl()
     {
-        return _linkGenerator.GetUriByRouteValues(
-            _httpContextAccessor.HttpContext,
+        return linkGenerator.GetUriByRouteValues(
+            httpContextAccessor.HttpContext,
             Routes.UploadSymbolRouteName,
             values: null);
     }
 
     public string GetSearchResourceUrl()
     {
-        return _linkGenerator.GetUriByRouteValues(
-            _httpContextAccessor.HttpContext,
+        return linkGenerator.GetUriByRouteValues(
+            httpContextAccessor.HttpContext,
             Routes.SearchRouteName,
             values: null);
     }
 
     public string GetAutocompleteResourceUrl()
     {
-        return _linkGenerator.GetUriByRouteValues(
-            _httpContextAccessor.HttpContext,
+        return linkGenerator.GetUriByRouteValues(
+            httpContextAccessor.HttpContext,
             Routes.AutocompleteRouteName,
             values: null);
     }
 
     public string GetRegistrationIndexUrl(string id)
     {
-        return _linkGenerator.GetUriByRouteValues(
-            _httpContextAccessor.HttpContext,
+        return linkGenerator.GetUriByRouteValues(
+            httpContextAccessor.HttpContext,
             Routes.RegistrationIndexRouteName,
             values: new { Id = id.ToLowerInvariant() });
     }
@@ -84,8 +78,8 @@ public class BaGetterUrlGenerator : IUrlGenerator
 
     public string GetRegistrationLeafUrl(string id, NuGetVersion version)
     {
-        return _linkGenerator.GetUriByRouteValues(
-            _httpContextAccessor.HttpContext,
+        return linkGenerator.GetUriByRouteValues(
+            httpContextAccessor.HttpContext,
             Routes.RegistrationLeafRouteName,
             values: new
             {
@@ -96,8 +90,8 @@ public class BaGetterUrlGenerator : IUrlGenerator
 
     public string GetPackageVersionsUrl(string id)
     {
-        return _linkGenerator.GetUriByRouteValues(
-            _httpContextAccessor.HttpContext,
+        return linkGenerator.GetUriByRouteValues(
+            httpContextAccessor.HttpContext,
             Routes.PackageVersionsRouteName,
             values: new { Id = id.ToLowerInvariant() });
     }
@@ -107,8 +101,8 @@ public class BaGetterUrlGenerator : IUrlGenerator
         id = id.ToLowerInvariant();
         var versionString = version.ToNormalizedString().ToLowerInvariant();
 
-        return _linkGenerator.GetUriByRouteValues(
-            _httpContextAccessor.HttpContext,
+        return linkGenerator.GetUriByRouteValues(
+            httpContextAccessor.HttpContext,
             Routes.PackageDownloadRouteName,
             values: new
             {
@@ -123,8 +117,8 @@ public class BaGetterUrlGenerator : IUrlGenerator
         id = id.ToLowerInvariant();
         var versionString = version.ToNormalizedString().ToLowerInvariant();
 
-        return _linkGenerator.GetUriByRouteValues(
-            _httpContextAccessor.HttpContext,
+        return linkGenerator.GetUriByRouteValues(
+            httpContextAccessor.HttpContext,
             Routes.PackageDownloadRouteName,
             values: new
             {
@@ -139,8 +133,8 @@ public class BaGetterUrlGenerator : IUrlGenerator
         id = id.ToLowerInvariant();
         var versionString = version.ToNormalizedString().ToLowerInvariant();
 
-        return _linkGenerator.GetUriByRouteValues(
-            _httpContextAccessor.HttpContext,
+        return linkGenerator.GetUriByRouteValues(
+            httpContextAccessor.HttpContext,
             Routes.PackageDownloadIconRouteName,
             values: new
             {
@@ -151,7 +145,7 @@ public class BaGetterUrlGenerator : IUrlGenerator
 
     private string AbsoluteUrl(string relativePath)
     {
-        var request = _httpContextAccessor.HttpContext.Request;
+        var request = httpContextAccessor.HttpContext.Request;
 
         return string.Concat(
             request.Scheme,

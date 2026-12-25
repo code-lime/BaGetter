@@ -12,10 +12,10 @@
   <Target Name="AddGitMetadaAssemblyAttributes" BeforeTargets="GetAssemblyAttributes">
 
     <!--Executes the Git Commands to get the Hash and Branch-->
-    <Exec Command="git rev-parse HEAD" ConsoleToMSBuild="true" StandardOutputImportance="low" IgnoreExitCode="true" Condition=" '$(CommitHash)' == '' ">
+    <Exec Command="git rev-parse HEAD" ConsoleToMSBuild="true" StandardOutputImportance="low" IgnoreExitCode="true" Condition=" '$(CommitHash)' == '' and Exists('$(MSBuildThisFileDirectory)../.git') ">
       <Output TaskParameter="ConsoleOutput" PropertyName="CommitHash" />
     </Exec>
-    <Exec Command="git rev-parse --abbrev-ref HEAD" ConsoleToMSBuild="true" StandardOutputImportance="low" IgnoreExitCode="true" Condition=" '$(CommitBranch)' == '' ">
+    <Exec Command="git rev-parse --abbrev-ref HEAD" ConsoleToMSBuild="true" StandardOutputImportance="low" IgnoreExitCode="true" Condition=" '$(CommitBranch)' == '' and Exists('$(MSBuildThisFileDirectory)../.git') ">
       <Output TaskParameter="ConsoleOutput" PropertyName="CommitBranch" />
     </Exec>
 

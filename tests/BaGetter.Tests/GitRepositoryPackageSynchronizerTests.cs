@@ -140,7 +140,7 @@ public class GitRepositoryPackageSynchronizerTests
             new SystemTime(),
             configuration,
             options.Object,
-            NullLogger<GitRepositoryPackageSynchronizer>.Instance,
+            Mock.Of<Serilog.ILogger>(),
             status);
     }
 }

@@ -31,7 +31,7 @@ public class PackageIndexingServiceInMemoryTests
     {
         _packages = new InMemoryPackageDatabase();
         var storageService = new NullStorageService();
-        _storage = new PackageStorageService(storageService, Mock.Of<ILogger<PackageStorageService>>());
+        _storage = new PackageStorageService(storageService, Mock.Of<Serilog.ILogger>());
 
         _search = new Mock<ISearchIndexer>(MockBehavior.Strict);
         _options = new();
@@ -44,7 +44,7 @@ public class PackageIndexingServiceInMemoryTests
             _packages,
             _storage,
             optionsSnapshot.Object,
-            Mock.Of<ILogger<PackageDeletionService>>());
+            Mock.Of<Serilog.ILogger>());
         _time = new Mock<SystemTime>(MockBehavior.Loose);
         var options = new Mock<IOptionsSnapshot<BaGetterOptions>>(MockBehavior.Strict);
         options.Setup(o => o.Value).Returns(_options);
@@ -59,7 +59,7 @@ public class PackageIndexingServiceInMemoryTests
             _time.Object,
             options.Object,
             retentionOptions.Object,
-            Mock.Of<ILogger<PackageIndexingService>>());
+            Mock.Of<Serilog.ILogger>());
     }
 
     // TODO: Add malformed package tests

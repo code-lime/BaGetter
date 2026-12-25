@@ -16,7 +16,9 @@
 
   <ItemGroup>
     <PackageReference Include="Humanizer" />
+    <PackageReference Include="InterpolatedLogging.Serilog" />
     <PackageReference Include="Markdig" />
+    <PackageReference Include="Serilog" />
   </ItemGroup>
 
   <ItemGroup>

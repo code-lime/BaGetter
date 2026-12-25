@@ -13,32 +13,20 @@ using NuGet.Versioning;
 
 namespace BaGetter.Web;
 
-public class PackageModel : PageModel
+public class PackageModel(
+    IPackageService packageService,
+    IPackageContentService contentService,
+    ISearchService searchService,
+    IUrlGenerator url)
+    : PageModel
 {
     private static readonly MarkdownPipeline MarkdownPipeline;
-
-    private readonly IPackageService _packages;
-    private readonly IPackageContentService _content;
-    private readonly ISearchService _search;
-    private readonly IUrlGenerator _url;
 
     static PackageModel()
     {
         MarkdownPipeline = new MarkdownPipelineBuilder()
             .UseAdvancedExtensions()
             .Build();
-    }
-
-    public PackageModel(
-        IPackageService packages,
-        IPackageContentService content,
-        ISearchService search,
-        IUrlGenerator url)
-    {
-        _packages = packages ?? throw new ArgumentNullException(nameof(packages));
-        _content = content ?? throw new ArgumentNullException(nameof(content));
-        _search = search ?? throw new ArgumentNullException(nameof(search));
-        _url = url ?? throw new ArgumentNullException(nameof(url));
     }
 
     public bool Found { get; private set; }
@@ -64,7 +52,7 @@ public class PackageModel : PageModel
 
     public async Task OnGetAsync(string id, string version, CancellationToken cancellationToken)
     {
-        var packages = await _packages.FindPackagesAsync(id, cancellationToken);
+        var packages = await packageService.FindPackagesAsync(id, cancellationToken);
         var listedPackages = packages.Where(p => p.Listed).ToList();
 
         // Try to find the requested version.
@@ -94,7 +82,7 @@ public class PackageModel : PageModel
         LastUpdated = packages.Max(p => p.Published);
         TotalDownloads = packages.Sum(p => p.Downloads);
 
-        var dependents = await _search.FindDependentsAsync(Package.Id, cancellationToken);
+        var dependents = await searchService.FindDependentsAsync(Package.Id, cancellationToken);
 
         UsedBy = dependents.Data;
         DependencyGroups = ToDependencyGroups(Package);
@@ -108,10 +96,10 @@ public class PackageModel : PageModel
         ParsedReleaseNotes = ParseReleaseNotes();
 
         IconUrl = Package.HasEmbeddedIcon
-            ? _url.GetPackageIconDownloadUrl(Package.Id, packageVersion)
+            ? url.GetPackageIconDownloadUrl(Package.Id, packageVersion)
             : Package.IconUrlString;
         LicenseUrl = Package.LicenseUrlString;
-        PackageDownloadUrl = _url.GetPackageDownloadUrl(Package.Id, packageVersion);
+        PackageDownloadUrl = url.GetPackageDownloadUrl(Package.Id, packageVersion);
     }
 
     private static List<DependencyGroupModel> ToDependencyGroups(Package package)
@@ -202,7 +190,7 @@ public class PackageModel : PageModel
         NuGetVersion packageVersion,
         CancellationToken cancellationToken)
     {
-        await using var readmeStream = await _content.GetPackageReadmeStreamOrNullAsync(packageId, packageVersion, cancellationToken);
+        await using var readmeStream = await contentService.GetPackageReadmeStreamOrNullAsync(packageId, packageVersion, cancellationToken);
         if (readmeStream == null) return null;
 
         using var reader = new StreamReader(readmeStream);

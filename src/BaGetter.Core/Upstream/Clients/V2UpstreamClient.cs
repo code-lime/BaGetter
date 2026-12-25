@@ -4,7 +4,6 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using NuGet.Common;
 using NuGet.Configuration;
@@ -12,61 +11,26 @@ using NuGet.Packaging;
 using NuGet.Protocol;
 using NuGet.Protocol.Core.Types;
 using NuGet.Versioning;
+using Serilog;
 
 namespace BaGetter.Core;
 
-using ILogger = Microsoft.Extensions.Logging.ILogger<V2UpstreamClient>;
 using INuGetLogger = NuGet.Common.ILogger;
 
 /// <summary>
 /// The client to upstream a NuGet server that uses the V2 protocol.
 /// </summary>
-public class V2UpstreamClient : IUpstreamClient, IDisposable
+public class V2UpstreamClient(
+    IOptionsSnapshot<MirrorOptions> options,
+    Serilog.ILogger logger)
+    : IUpstreamClient,
+    IDisposable
 {
-    private readonly SourceCacheContext _cache;
-    private readonly SourceRepository _repository;
-    private readonly INuGetLogger _ngLogger;
-    private readonly ILogger _logger;
+    private readonly SourceCacheContext _cache = new();
+    private readonly SourceRepository _repository = CreateRepository(options.Value);
+    private readonly INuGetLogger _ngLogger = NullLogger.Instance;
     private static readonly char[] TagsSeparators = { ';' };
     private static readonly char[] AuthorsSeparators = new[] { ',', ';', '\t', '\n', '\r' };
-
-    public V2UpstreamClient(
-        IOptionsSnapshot<MirrorOptions> options,
-        ILogger logger)
-    {
-        ArgumentNullException.ThrowIfNull(options);
-
-        if (options.Value?.PackageSource?.AbsolutePath == null)
-        {
-            throw new ArgumentException("No mirror package source has been set.");
-        }
-
-        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-
-        _ngLogger = NullLogger.Instance;
-        _cache = new SourceCacheContext();
-        var packageSource = new PackageSource(options.Value.PackageSource.AbsoluteUri);
-        if (options.Value.Authentication is { } auth)
-        {
-            switch (auth.Type)
-            {
-                case MirrorAuthenticationType.None:
-                    break;
-                case MirrorAuthenticationType.Basic:
-                    packageSource.Credentials = new PackageSourceCredential(
-                        packageSource.Source,
-                        auth.Username,
-                        auth.Password,
-                        true,
-                        null);
-                    break;
-                default:
-                    throw new NotSupportedException($"The authentication type {auth.Type} is not supported.");
-            }
-        }
-        _repository = Repository.Factory.GetCoreV2(packageSource);
-
-    }
 
     public string GetServiceIndexUrl() => _repository.PackageSource.Source;
 
@@ -81,7 +45,7 @@ public class V2UpstreamClient : IUpstreamClient, IDisposable
         }
         catch (Exception e)
         {
-            _logger.LogError(e, "Failed to mirror {PackageId}'s upstream versions", id);
+            logger.InterpolatedError(e, $"Failed to mirror {new { PackageId = id }}'s upstream versions");
             return new List<NuGetVersion>();
         }
     }
@@ -105,7 +69,7 @@ public class V2UpstreamClient : IUpstreamClient, IDisposable
         }
         catch (Exception e)
         {
-            _logger.LogError(e, "Failed to mirror {PackageId}'s upstream versions", id);
+            logger.InterpolatedError(e, $"Failed to mirror {new { PackageId = id }}'s upstream versions");
             return new List<Package>();
         }
     }
@@ -136,11 +100,9 @@ public class V2UpstreamClient : IUpstreamClient, IDisposable
         }
         catch (Exception e)
         {
-            _logger.LogError(
+            logger.InterpolatedError(
                 e,
-                "Failed to index package {Id} {Version} from upstream",
-                id,
-                version);
+                $"Failed to index package {new { Id = id }} {new { Version = version }} from upstream");
 
             packageStream.Dispose();
             return null;
@@ -151,6 +113,38 @@ public class V2UpstreamClient : IUpstreamClient, IDisposable
     {
         _cache.Dispose();
         GC.SuppressFinalize(this);
+    }
+
+    private static SourceRepository CreateRepository(MirrorOptions options)
+    {
+        if (options?.PackageSource?.AbsolutePath == null)
+        {
+            throw new ArgumentException("No mirror package source has been set.");
+        }
+
+        var packageSource = new PackageSource(options.PackageSource.AbsoluteUri);
+        if (options.Authentication is not { } authentication)
+        {
+            return Repository.Factory.GetCoreV2(packageSource);
+        }
+
+        switch (authentication.Type)
+        {
+            case MirrorAuthenticationType.None:
+                break;
+            case MirrorAuthenticationType.Basic:
+                packageSource.Credentials = new PackageSourceCredential(
+                    packageSource.Source,
+                    authentication.Username,
+                    authentication.Password,
+                    true,
+                    null);
+                break;
+            default:
+                throw new NotSupportedException($"The authentication type {authentication.Type} is not supported.");
+        }
+
+        return Repository.Factory.GetCoreV2(packageSource);
     }
 
     private Package ToPackage(IPackageSearchMetadata package)

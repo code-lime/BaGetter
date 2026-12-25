@@ -8,28 +8,17 @@ using Microsoft.EntityFrameworkCore;
 
 namespace BaGetter.Core;
 
-public class DatabaseSearchService : ISearchService
+public class DatabaseSearchService(
+    IContext context,
+    IFrameworkCompatibilityService frameworks,
+    ISearchResponseBuilder searchBuilder)
+    : ISearchService
 {
-    private readonly IContext _context;
-    private readonly IFrameworkCompatibilityService _frameworks;
-    private readonly ISearchResponseBuilder _searchBuilder;
-
-    public DatabaseSearchService(IContext context, IFrameworkCompatibilityService frameworks, ISearchResponseBuilder searchBuilder)
-    {
-        ArgumentNullException.ThrowIfNull(context);
-        ArgumentNullException.ThrowIfNull(frameworks);
-        ArgumentNullException.ThrowIfNull(searchBuilder);
-
-        _context = context;
-        _frameworks = frameworks;
-        _searchBuilder = searchBuilder;
-    }
-
     public async Task<SearchResponse> SearchAsync(SearchRequest request, CancellationToken cancellationToken)
     {
         var frameworks = GetCompatibleFrameworksOrNull(request.Framework);
 
-        IQueryable<Package> search = _context.Packages;
+        IQueryable<Package> search = context.Packages;
         search = ApplySearchQuery(search, request.Query);
         search = ApplySearchFilters(
             search,
@@ -51,15 +40,15 @@ public class DatabaseSearchService : ISearchService
         // the package IDs in a subquery. Otherwise, run two queries:
         //   1. Find the package IDs that match the search
         //   2. Find all package versions for these package IDs
-        if (_context.SupportsLimitInSubqueries)
+        if (context.SupportsLimitInSubqueries)
         {
-            search = _context.Packages.Where(p => packageIds.Contains(p.Id));
+            search = context.Packages.Where(p => packageIds.Contains(p.Id));
         }
         else
         {
             var packageIdResults = await packageIds.ToListAsync(cancellationToken);
 
-            search = _context.Packages.Where(p => packageIdResults.Contains(p.Id));
+            search = context.Packages.Where(p => packageIdResults.Contains(p.Id));
         }
 
         search = ApplySearchFilters(
@@ -75,12 +64,12 @@ public class DatabaseSearchService : ISearchService
             .Select(group => new PackageRegistration(group.Key, group.ToList()))
             .ToList();
 
-        return _searchBuilder.BuildSearch(groupedResults);
+        return searchBuilder.BuildSearch(groupedResults);
     }
 
     public async Task<AutocompleteResponse> AutocompleteAsync(AutocompleteRequest request, CancellationToken cancellationToken)
     {
-        IQueryable<Package> search = _context.Packages;
+        IQueryable<Package> search = context.Packages;
 
         search = ApplySearchQuery(search, request.Query);
         search = ApplySearchFilters(
@@ -98,13 +87,13 @@ public class DatabaseSearchService : ISearchService
             .Take(request.Take)
             .ToListAsync(cancellationToken);
 
-        return _searchBuilder.BuildAutocomplete(packageIds);
+        return searchBuilder.BuildAutocomplete(packageIds);
     }
 
     public async Task<AutocompleteResponse> ListPackageVersionsAsync(VersionsRequest request, CancellationToken cancellationToken)
     {
         var packageId = request.PackageId.ToLower();
-        var search = _context
+        var search = context
             .Packages
             .Where(p => p.Id.ToLower().Equals(packageId));
 
@@ -119,12 +108,12 @@ public class DatabaseSearchService : ISearchService
             .Select(p => p.NormalizedVersionString)
             .ToListAsync(cancellationToken);
 
-        return _searchBuilder.BuildAutocomplete(packageVersions);
+        return searchBuilder.BuildAutocomplete(packageVersions);
     }
 
     public async Task<DependentsResponse> FindDependentsAsync(string packageId, CancellationToken cancellationToken)
     {
-        var dependents = await _context
+        var dependents = await context
             .Packages
             .Where(p => p.Listed)
             .OrderByDescending(p => p.Downloads)
@@ -139,7 +128,7 @@ public class DatabaseSearchService : ISearchService
             .Distinct()
             .ToListAsync(cancellationToken);
 
-        return _searchBuilder.BuildDependents(dependents);
+        return searchBuilder.BuildDependents(dependents);
     }
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1862:Use the 'StringComparison' method overloads to perform case-insensitive string comparisons", Justification = "Not for EF queries")]
@@ -189,6 +178,6 @@ public class DatabaseSearchService : ISearchService
     {
         if (framework == null) return null;
 
-        return _frameworks.FindAllCompatibleFrameworks(framework);
+        return frameworks.FindAllCompatibleFrameworks(framework);
     }
 }

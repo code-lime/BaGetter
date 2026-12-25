@@ -6,15 +6,8 @@ using Microsoft.AspNetCore.Razor.TagHelpers;
 namespace BaGetter.Web;
 
 [HtmlTargetElement(Attributes = "nav-link")]
-public class NavLinkTagHelper : TagHelper
+public class NavLinkTagHelper(IHttpContextAccessor accessor) : TagHelper
 {
-    private readonly IHttpContextAccessor _accessor;
-
-    public NavLinkTagHelper(IHttpContextAccessor accessor)
-    {
-        _accessor = accessor ?? throw new ArgumentNullException(nameof(accessor));
-    }
-
     [HtmlAttributeName("asp-page")]
     public string Page { get; set; }
 
@@ -28,7 +21,7 @@ public class NavLinkTagHelper : TagHelper
 
     private bool IsActiveLink()
     {
-        var endpoint = _accessor.HttpContext?.GetEndpoint();
+        var endpoint = accessor.HttpContext?.GetEndpoint();
         var pageDescriptor = endpoint?.Metadata.GetMetadata<PageActionDescriptor>();
 
         if (pageDescriptor == null) return false;

@@ -7,20 +7,12 @@ using Microsoft.Extensions.Options;
 
 namespace BaGetter;
 
-public class ConfigureBaGetterServer
+public class ConfigureBaGetterServer(IOptions<BaGetterOptions> baGetterOptions)
     : IConfigureOptions<CorsOptions>
     , IConfigureOptions<FormOptions>
     , IConfigureOptions<ForwardedHeadersOptions>
 {
     public const string CorsPolicy = "AllowAll";
-    private readonly BaGetterOptions _baGetterOptions;
-
-    public ConfigureBaGetterServer(IOptions<BaGetterOptions> baGetterOptions)
-    {
-        _baGetterOptions = baGetterOptions.Value;
-    }
-
-
     public void Configure(CorsOptions options)
     {
         // TODO: Consider disabling this on production builds.
@@ -34,7 +26,7 @@ public class ConfigureBaGetterServer
     public void Configure(FormOptions options)
     {
         // Allow packages up to ~8GiB in size
-        options.MultipartBodyLengthLimit = (long) _baGetterOptions.MaxPackageSizeGiB * int.MaxValue / 2;
+        options.MultipartBodyLengthLimit = (long)baGetterOptions.Value.MaxPackageSizeGiB * int.MaxValue / 2;
     }
 
     public void Configure(ForwardedHeadersOptions options)

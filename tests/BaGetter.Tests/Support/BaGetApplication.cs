@@ -86,6 +86,7 @@ public class BaGetterApplication : WebApplicationFactory<Startup>
                     .Returns(DateTime.Parse("2020-01-01T00:00:00.000Z"));
 
                 services.AddSingleton(time.Object);
+                services.AddSingleton<Serilog.ILogger>(Serilog.Log.Logger);
                 if (_upstreamClient != null)
                 {
                     services.AddSingleton(_upstreamClient);

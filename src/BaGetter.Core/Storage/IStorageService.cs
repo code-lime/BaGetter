@@ -80,4 +80,7 @@ public enum StoragePutResult
     /// The content was sucessfully stored.
     /// </summary>
     Success,
+
+    /// <summary>The package required by a symbol batch is missing from the target snapshot.</summary>
+    MissingPackage,
 }

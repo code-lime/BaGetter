@@ -5,38 +5,24 @@ using BaGetter.Authentication;
 using BaGetter.Core;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Serilog;
 
 namespace BaGetter.Web;
 
 [Authorize(AuthenticationSchemes = AuthenticationConstants.NugetBasicAuthenticationScheme, Policy = AuthenticationConstants.NugetUserPolicy)]
-public class SymbolController : Controller
+public class SymbolController(
+    IAuthenticationService authentication,
+    ISymbolIndexingService indexer,
+    ISymbolStorageService storage,
+    IOptionsSnapshot<BaGetterOptions> options,
+    ILogger logger)
+    : Controller
 {
-    private readonly IAuthenticationService _authentication;
-    private readonly ISymbolIndexingService _indexer;
-    private readonly ISymbolStorageService _storage;
-    private readonly IOptionsSnapshot<BaGetterOptions> _options;
-    private readonly ILogger<SymbolController> _logger;
-
-    public SymbolController(
-        IAuthenticationService authentication,
-        ISymbolIndexingService indexer,
-        ISymbolStorageService storage,
-        IOptionsSnapshot<BaGetterOptions> options,
-        ILogger<SymbolController> logger)
-    {
-        _authentication = authentication ?? throw new ArgumentNullException(nameof(authentication));
-        _indexer = indexer ?? throw new ArgumentNullException(nameof(indexer));
-        _storage = storage ?? throw new ArgumentNullException(nameof(storage));
-        _options = options ?? throw new ArgumentNullException(nameof(options));
-        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-    }
-
     // See: https://docs.microsoft.com/en-us/nuget/api/package-publish-resource#push-a-package
     public async Task Upload(CancellationToken cancellationToken)
     {
-        if (_options.Value.IsReadOnlyMode || !await _authentication.AuthenticateAsync(Request.GetApiKey(), cancellationToken))
+        if (options.Value.IsReadOnlyMode || !await authentication.AuthenticateAsync(Request.GetApiKey(), cancellationToken))
         {
             HttpContext.Response.StatusCode = 401;
             return;
@@ -51,7 +37,7 @@ public class SymbolController : Controller
                 return;
             }
 
-            var result = await _indexer.IndexAsync(uploadStream, cancellationToken);
+            var result = await indexer.IndexAsync(uploadStream, cancellationToken);
 
             switch (result)
             {
@@ -70,7 +56,7 @@ public class SymbolController : Controller
         }
         catch (Exception e)
         {
-            _logger.LogError(e, "Exception thrown during symbol upload");
+            logger.InterpolatedError(e, $"Exception thrown during symbol upload");
 
             HttpContext.Response.StatusCode = 500;
         }
@@ -78,7 +64,7 @@ public class SymbolController : Controller
 
     public async Task<IActionResult> Get(string file, string key)
     {
-        var pdbStream = await _storage.GetPortablePdbContentStreamOrNullAsync(file, key);
+        var pdbStream = await storage.GetPortablePdbContentStreamOrNullAsync(file, key);
         if (pdbStream == null)
         {
             return NotFound();

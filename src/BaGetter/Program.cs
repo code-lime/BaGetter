@@ -1,5 +1,5 @@
 using System;
-using System.IO;
+using System.Diagnostics;
 using System.Threading.Tasks;
 using BaGetter.Core;
 using BaGetter.Git;
@@ -9,10 +9,8 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
-using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.EventLog;
+using Microsoft.Extensions.Options;
 using Serilog;
-using Serilog.Events;
 
 namespace BaGetter;
 
@@ -20,8 +18,24 @@ public class Program
 {
     public static async Task Main(string[] args)
     {
-        using var host = CreateHostBuilder(args).Build();
-        await RunAsync(host, args);
+        Log.Logger = new LoggerConfiguration()
+            .WriteTo.Console()
+            .CreateBootstrapLogger();
+
+        try
+        {
+            using var host = CreateHostBuilder(args).Build();
+            await RunAsync(host, args);
+        }
+        catch (Exception exception)
+        {
+            Log.Fatal(exception, "BaGetter terminated unexpectedly");
+            throw;
+        }
+        finally
+        {
+            await Log.CloseAndFlushAsync();
+        }
     }
 
     public static async Task RunAsync(IHost host, string[] args)
@@ -29,8 +43,17 @@ public class Program
         ArgumentNullException.ThrowIfNull(host);
         ArgumentNullException.ThrowIfNull(args);
 
-        var logger = host.Services.GetRequiredService<ILogger<Program>>();
-        logger.LogInformation("BaGetter host initializing from {BaseDirectory}", AppContext.BaseDirectory);
+        // Resolve the lease before initialization; DI owns it until host disposal.
+        var actionHost = host.Services.GetService<ActionHost>();
+        var incremental = host.Services.GetService<IOptions<GitRepositoryOptions>>()?.Value.UseIncrementalIndex == true
+            || host.Services.GetService<IConfiguration>()?.GetValue<bool>("Storage:UseIncrementalIndex") == true;
+        if (incremental && actionHost == null)
+            throw new InvalidOperationException("Storage:UseIncrementalIndex requires an active BaGetter Action host.");
+        actionHost?.RegisterEndpoint(host);
+
+        var logger = host.Services.GetRequiredService<ILogger>();
+        logger.InterpolatedInformation(
+            $"BaGetter host initializing from {new { BaseDirectory = AppContext.BaseDirectory }}");
 
         if (!host.ValidateStartupOptions())
         {
@@ -63,14 +86,23 @@ public class Program
 
         app.OnExecuteAsync(async cancellationToken =>
         {
+            var elapsed = Stopwatch.StartNew();
+            logger.Information("Applying database migrations");
             await host.RunMigrationsAsync(cancellationToken);
+            logger.InterpolatedInformation(
+                $"Database migrations completed in {new { Elapsed = elapsed.Elapsed }}");
 
             using (var scope = host.Services.CreateScope())
             {
+                elapsed.Restart();
+                logger.Information("Synchronizing Git repository and package index");
                 var synchronizer = scope.ServiceProvider.GetRequiredService<GitRepositoryPackageSynchronizer>();
                 await synchronizer.InitializeAsync(cancellationToken);
+                logger.InterpolatedInformation(
+                    $"Git repository and package index synchronized in {new { Elapsed = elapsed.Elapsed }}");
             }
 
+            logger.Information("Initial synchronization completed; starting HTTP server");
             await host.RunAsync(cancellationToken);
         });
 
@@ -79,6 +111,7 @@ public class Program
 
     public static IHostBuilder CreateHostBuilder(string[] args)
     {
+        ActionHost actionHost = null;
         return Host
             .CreateDefaultBuilder(args)
             .UseContentRoot(AppContext.BaseDirectory)
@@ -94,43 +127,25 @@ public class Program
                 // Optionally load secrets from files in the conventional path
                 config.AddKeyPerFile("/run/secrets", optional: true);
                 config.AddEnvironmentVariablePlaceholders();
+
+                var settings = config.Build();
+                if (!string.IsNullOrWhiteSpace(settings["BaGetter:JobDirectory"]))
+                {
+                    actionHost = ActionHost.Create(settings);
+                    config.AddInMemoryCollection(actionHost.Settings);
+                }
             })
-            .ConfigureLogging((context, logging) =>
+            .ConfigureServices(services =>
             {
-                // A desktop process normally cannot create Event Log sources without elevation.
-                if (OperatingSystem.IsWindows())
+                if (actionHost != null)
                 {
-                    logging.AddFilter<EventLogLoggerProvider>(_ => false);
+                    services.AddSingleton(_ => actionHost);
                 }
-
-                var logPath = context.Configuration["Logging:File:Path"];
-                if (string.IsNullOrWhiteSpace(logPath))
-                {
-                    logPath = "logs/bagetter.log";
-                }
-
-                if (!Path.IsPathFullyQualified(logPath))
-                {
-                    logPath = Path.GetFullPath(logPath, AppContext.BaseDirectory);
-                }
-
-                Directory.CreateDirectory(Path.GetDirectoryName(logPath)!);
-
-                var fileLogger = new LoggerConfiguration()
-                    .MinimumLevel.Information()
-                    .MinimumLevel.Override("Microsoft", LogEventLevel.Warning)
-                    .MinimumLevel.Override("Microsoft.Hosting.Lifetime", LogEventLevel.Information)
-                    .Enrich.FromLogContext()
-                    .WriteTo.File(
-                        logPath,
-                        rollingInterval: RollingInterval.Day,
-                        retainedFileCountLimit: 3,
-                        shared: true,
-                        outputTemplate: "{Timestamp:yyyy-MM-dd HH:mm:ss.fff zzz} [{Level:u3}] {SourceContext}: {Message:lj}{NewLine}{Exception}")
-                    .CreateLogger();
-
-                logging.AddSerilog(fileLogger, dispose: true);
             })
+            .UseSerilog((context, services, configuration) => configuration
+                .ReadFrom.Configuration(context.Configuration)
+                .ReadFrom.Services(services)
+                .Enrich.FromLogContext())
             .ConfigureWebHostDefaults(web =>
             {
                 web.ConfigureKestrel(options =>

@@ -8,49 +8,28 @@ using System.Threading;
 using System.Threading.Tasks;
 using BaGetter.Core;
 using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using NuGet.Packaging;
 using NuGet.Versioning;
+using Serilog;
 
 namespace BaGetter.Git;
 
-public class GitRepositoryPackageSynchronizer : IPackageStorageSynchronizer
+public class GitRepositoryPackageSynchronizer(
+    IGitRepositoryClient client,
+    IStorageService storage,
+    IPackageDatabase db,
+    ISearchIndexer search,
+    SystemTime time,
+    IConfiguration configuration,
+    IOptionsSnapshot<GitRepositoryOptions> options,
+    ILogger logger,
+    IProgress<GitRepositoryProgress> progress,
+    GitIndexCoordinator coordinator = null)
+    : IPackageStorageSynchronizer
 {
     private const string PackagesPathPrefix = "packages";
     private static readonly ConcurrentDictionary<string, RepositorySyncState> SyncStates = new(StringComparer.OrdinalIgnoreCase);
-
-    private readonly IGitRepositoryClient _client;
-    private readonly IStorageService _storage;
-    private readonly IPackageDatabase _db;
-    private readonly ISearchIndexer _search;
-    private readonly SystemTime _time;
-    private readonly IConfiguration _configuration;
-    private readonly IOptionsSnapshot<GitRepositoryOptions> _options;
-    private readonly ILogger<GitRepositoryPackageSynchronizer> _logger;
-    private readonly IProgress<GitRepositoryProgress> _progress;
-
-    public GitRepositoryPackageSynchronizer(
-        IGitRepositoryClient client,
-        IStorageService storage,
-        IPackageDatabase db,
-        ISearchIndexer search,
-        SystemTime time,
-        IConfiguration configuration,
-        IOptionsSnapshot<GitRepositoryOptions> options,
-        ILogger<GitRepositoryPackageSynchronizer> logger,
-        IProgress<GitRepositoryProgress> progress)
-    {
-        _client = client ?? throw new ArgumentNullException(nameof(client));
-        _storage = storage ?? throw new ArgumentNullException(nameof(storage));
-        _db = db ?? throw new ArgumentNullException(nameof(db));
-        _search = search ?? throw new ArgumentNullException(nameof(search));
-        _time = time ?? throw new ArgumentNullException(nameof(time));
-        _configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
-        _options = options ?? throw new ArgumentNullException(nameof(options));
-        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-        _progress = progress ?? throw new ArgumentNullException(nameof(progress));
-    }
 
     public async Task InitializeAsync(CancellationToken cancellationToken)
     {
@@ -59,20 +38,27 @@ public class GitRepositoryPackageSynchronizer : IPackageStorageSynchronizer
             return;
         }
 
-        _progress.Report(new GitRepositoryProgress(GitRepositoryProgressPhase.Checking));
+        progress.Report(new GitRepositoryProgress(GitRepositoryProgressPhase.Checking));
         try
         {
-            await EnsureRepositoryIsCurrentAsync(
-                indexAllPackages: true,
-                reportProgress: true,
-                cancellationToken);
-            _progress.Report(new GitRepositoryProgress(
+            if (options.Value.UseIncrementalIndex)
+            {
+                await coordinator.SynchronizeAsync(force: true, cancellationToken);
+            }
+            else
+            {
+                await EnsureRepositoryIsCurrentAsync(
+                    indexAllPackages: true,
+                    reportProgress: true,
+                    cancellationToken);
+            }
+            progress.Report(new GitRepositoryProgress(
                 GitRepositoryProgressPhase.Synchronized,
                 Percent: 100));
         }
         catch
         {
-            _progress.Report(new GitRepositoryProgress(GitRepositoryProgressPhase.Failed));
+            progress.Report(new GitRepositoryProgress(GitRepositoryProgressPhase.Failed));
             throw;
         }
     }
@@ -86,16 +72,23 @@ public class GitRepositoryPackageSynchronizer : IPackageStorageSynchronizer
 
         try
         {
-            await EnsureRepositoryIsCurrentAsync(
-                indexAllPackages: true,
-                reportProgress: false,
-                cancellationToken);
+            if (options.Value.UseIncrementalIndex)
+            {
+                await coordinator.SynchronizeAsync(force: false, cancellationToken);
+            }
+            else
+            {
+                await EnsureRepositoryIsCurrentAsync(
+                    indexAllPackages: true,
+                    reportProgress: false,
+                    cancellationToken);
+            }
             return true;
         }
         catch (Exception e)
         {
-            _progress.Report(new GitRepositoryProgress(GitRepositoryProgressPhase.Failed));
-            _logger.LogError(e, "Failed to synchronize packages from GitHub repository");
+            progress.Report(new GitRepositoryProgress(GitRepositoryProgressPhase.Failed));
+            logger.InterpolatedError(e, $"Failed to synchronize packages from GitHub repository");
             return false;
         }
     }
@@ -111,6 +104,12 @@ public class GitRepositoryPackageSynchronizer : IPackageStorageSynchronizer
 
         try
         {
+            if (options.Value.UseIncrementalIndex)
+            {
+                await coordinator.SynchronizeAsync(force: false, cancellationToken);
+                return true;
+            }
+
             var state = await EnsureRepositoryIsCurrentAsync(
                 indexAllPackages: false,
                 reportProgress: false,
@@ -128,7 +127,9 @@ public class GitRepositoryPackageSynchronizer : IPackageStorageSynchronizer
         }
         catch (Exception e)
         {
-            _logger.LogError(e, "Failed to synchronize package list {PackageId} from GitHub repository", id);
+            logger.InterpolatedError(
+                e,
+                $"Failed to synchronize package list {new { PackageId = id }} from GitHub repository");
             return false;
         }
     }
@@ -141,6 +142,12 @@ public class GitRepositoryPackageSynchronizer : IPackageStorageSynchronizer
         if (!IsGitHubStorage())
         {
             return false;
+        }
+
+        if (options.Value.UseIncrementalIndex)
+        {
+            await coordinator.SynchronizeAsync(force: false, cancellationToken);
+            return await db.ExistsAsync(id, version, cancellationToken);
         }
 
         await EnsureRepositoryIsCurrentAsync(
@@ -164,12 +171,9 @@ public class GitRepositoryPackageSynchronizer : IPackageStorageSynchronizer
         }
         catch (Exception e)
         {
-            _logger.LogError(
+            logger.InterpolatedError(
                 e,
-                "Failed to synchronize package {PackageId} {PackageVersion} from storage path {PackagePath}",
-                id,
-                version,
-                packagePath);
+                $"Failed to synchronize package {new { PackageId = id }} {new { PackageVersion = version }} from storage path {new { PackagePath = packagePath }}");
 
             return false;
         }
@@ -180,38 +184,34 @@ public class GitRepositoryPackageSynchronizer : IPackageStorageSynchronizer
         bool reportProgress,
         CancellationToken cancellationToken)
     {
-        var options = _options.Value;
-        var state = SyncStates.GetOrAdd(BuildStateKey(options), _ => new RepositorySyncState());
+        var configuredOptions = options.Value;
+        var state = SyncStates.GetOrAdd(BuildStateKey(configuredOptions), _ => new RepositorySyncState());
         await state.Lock.WaitAsync(cancellationToken);
         try
         {
             var now = DateTimeOffset.UtcNow;
             if (state.LastCommitSha == null || now >= state.NextRemoteCheckUtc)
             {
-                var latestCommitSha = await _client.UpdateAsync(cancellationToken);
-                state.NextRemoteCheckUtc = now.AddSeconds(Math.Max(1, options.UpdateIntervalSeconds));
+                var latestCommitSha = await client.UpdateAsync(cancellationToken);
+                state.NextRemoteCheckUtc = now.AddSeconds(Math.Max(1, configuredOptions.UpdateIntervalSeconds));
                 if (!string.Equals(state.LastCommitSha, latestCommitSha, StringComparison.OrdinalIgnoreCase))
                 {
-                    _logger.LogInformation(
-                        "GitHub repository commit changed from {PreviousCommitSha} to {LatestCommitSha}. Refreshing package file index...",
-                        state.LastCommitSha ?? "<none>",
-                        latestCommitSha);
+                    logger.InterpolatedInformation(
+                        $"GitHub repository commit changed from {new { PreviousCommitSha = state.LastCommitSha ?? "<none>" }} to {new { LatestCommitSha = latestCommitSha }}. Refreshing package file index...");
 
-                    var packageFiles = await GetPackageFilesAsync(options, cancellationToken);
+                    var packageFiles = await GetPackageFilesAsync(configuredOptions, cancellationToken);
                     foreach (var removedPackage in state.PackageFiles.Values.Where(
                                  package => !packageFiles.ContainsKey(package.StoragePath)))
                     {
-                        await _db.HardDeletePackageAsync(removedPackage.Id, removedPackage.Version, cancellationToken);
+                        await db.HardDeletePackageAsync(removedPackage.Id, removedPackage.Version, cancellationToken);
                     }
 
                     state.PackageFiles = packageFiles;
                     state.LastCommitSha = latestCommitSha;
                     state.FullyIndexedCommitSha = null;
 
-                    _logger.LogInformation(
-                        "Refreshed Git repository file index at commit {CommitSha}. Found {PackageCount} package files.",
-                        state.LastCommitSha,
-                        state.PackageFiles.Count);
+                    logger.InterpolatedInformation(
+                        $"Refreshed Git repository file index at commit {new { CommitSha = state.LastCommitSha }}. Found {new { PackageCount = state.PackageFiles.Count }} package files.");
                 }
             }
 
@@ -225,10 +225,8 @@ public class GitRepositoryPackageSynchronizer : IPackageStorageSynchronizer
                     cancellationToken);
 
                 state.FullyIndexedCommitSha = state.LastCommitSha;
-                _logger.LogInformation(
-                    "Finished rebuilding package metadata at commit {CommitSha}. Indexed {PackageCount} package files.",
-                    state.LastCommitSha,
-                    state.PackageFiles.Count);
+                logger.InterpolatedInformation(
+                    $"Finished rebuilding package metadata at commit {new { CommitSha = state.LastCommitSha }}. Indexed {new { PackageCount = state.PackageFiles.Count }} package files.");
             }
 
             return state;
@@ -244,7 +242,7 @@ public class GitRepositoryPackageSynchronizer : IPackageStorageSynchronizer
         CancellationToken cancellationToken)
     {
         var rootPath = NormalizeRootPath(options.RootPath);
-        var repositoryFiles = await _client.GetRepositoryFilesAsync(cancellationToken);
+        var repositoryFiles = await client.GetRepositoryFilesAsync(cancellationToken);
         var packageFiles = new Dictionary<string, PackageFile>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var repositoryPath in repositoryFiles)
@@ -277,12 +275,12 @@ public class GitRepositoryPackageSynchronizer : IPackageStorageSynchronizer
             .Select(p => p.Version.ToNormalizedString())
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-        var localPackages = await _db.FindAsync(id, includeUnlisted: true, cancellationToken);
+        var localPackages = await db.FindAsync(id, includeUnlisted: true, cancellationToken);
         foreach (var localPackage in localPackages)
         {
             if (!repositoryVersions.Contains(localPackage.Version.ToNormalizedString()))
             {
-                await _db.HardDeletePackageAsync(localPackage.Id, localPackage.Version, cancellationToken);
+                await db.HardDeletePackageAsync(localPackage.Id, localPackage.Version, cancellationToken);
             }
         }
     }
@@ -291,7 +289,7 @@ public class GitRepositoryPackageSynchronizer : IPackageStorageSynchronizer
         string packagePath,
         CancellationToken cancellationToken)
     {
-        await using var packageStream = await _storage.GetAsync(packagePath, cancellationToken);
+        await using var packageStream = await storage.GetAsync(packagePath, cancellationToken);
         if (packageStream == null)
         {
             return false;
@@ -299,15 +297,15 @@ public class GitRepositoryPackageSynchronizer : IPackageStorageSynchronizer
 
         using var packageReader = new PackageArchiveReader(packageStream, leaveStreamOpen: true);
         var package = packageReader.GetPackageMetadata();
-        package.CachedFrom = BuildSourceUrl(_options.Value);
-        package.Published = _time.UtcNow;
+        package.CachedFrom = BuildSourceUrl(options.Value);
+        package.Published = time.UtcNow;
 
-        if (await _db.ExistsAsync(package.Id, package.Version, cancellationToken))
+        if (await db.ExistsAsync(package.Id, package.Version, cancellationToken))
         {
             return true;
         }
 
-        var result = await _db.AddAsync(package, cancellationToken);
+        var result = await db.AddAsync(package, cancellationToken);
         if (result == PackageAddResult.PackageAlreadyExists)
         {
             return true;
@@ -318,12 +316,9 @@ public class GitRepositoryPackageSynchronizer : IPackageStorageSynchronizer
             throw new InvalidOperationException($"Unknown {nameof(PackageAddResult)} value: {result}");
         }
 
-        await _search.IndexAsync(package, cancellationToken);
-        _logger.LogDebug(
-            "Imported package {PackageId} {PackageVersion} metadata from {PackagePath}",
-            package.Id,
-            package.NormalizedVersionString,
-            packagePath);
+        await search.IndexAsync(package, cancellationToken);
+        logger.InterpolatedDebug(
+            $"Imported package {new { PackageId = package.Id }} {new { PackageVersion = package.NormalizedVersionString }} metadata from {new { PackagePath = packagePath }}");
 
         return true;
     }
@@ -337,7 +332,7 @@ public class GitRepositoryPackageSynchronizer : IPackageStorageSynchronizer
         var files = packageFiles.ToList();
         if (reportProgress)
         {
-            _progress.Report(new GitRepositoryProgress(
+            progress.Report(new GitRepositoryProgress(
                 GitRepositoryProgressPhase.Indexing,
                 files.Count == 0 ? 100 : 0,
                 Total: files.Count));
@@ -345,16 +340,14 @@ public class GitRepositoryPackageSynchronizer : IPackageStorageSynchronizer
 
         if (files.Count == 0)
         {
-            _logger.LogDebug("No package files to synchronize for {SyncScope}", scope);
+            logger.InterpolatedDebug($"No package files to synchronize for {new { SyncScope = scope }}");
             return;
         }
 
         var stopwatch = Stopwatch.StartNew();
         var reportEvery = Math.Max(1, (int)Math.Ceiling(files.Count * 0.05));
-        _logger.LogInformation(
-            "Starting package metadata synchronization for {SyncScope}: {TotalPackages} files",
-            scope,
-            files.Count);
+        logger.InterpolatedInformation(
+            $"Starting package metadata synchronization for {new { SyncScope = scope }}: {new { TotalPackages = files.Count }} files");
 
         for (var index = 0; index < files.Count; index++)
         {
@@ -364,7 +357,7 @@ public class GitRepositoryPackageSynchronizer : IPackageStorageSynchronizer
             var completed = index + 1;
             if (reportProgress)
             {
-                _progress.Report(new GitRepositoryProgress(
+                progress.Report(new GitRepositoryProgress(
                     GitRepositoryProgressPhase.Indexing,
                     completed * 100 / files.Count,
                     completed,
@@ -373,20 +366,15 @@ public class GitRepositoryPackageSynchronizer : IPackageStorageSynchronizer
 
             if (completed == files.Count || completed % reportEvery == 0)
             {
-                _logger.LogInformation(
-                    "Package synchronization progress for {SyncScope}: {CompletedPackages}/{TotalPackages} ({Percent}%), elapsed {Elapsed}",
-                    scope,
-                    completed,
-                    files.Count,
-                    completed * 100 / files.Count,
-                    stopwatch.Elapsed);
+                logger.InterpolatedInformation(
+                    $"Package synchronization progress for {new { SyncScope = scope }}: {new { CompletedPackages = completed }}/{new { TotalPackages = files.Count }} ({new { Percent = completed * 100 / files.Count }}%), elapsed {new { Elapsed = stopwatch.Elapsed }}");
             }
         }
     }
 
     private bool IsGitHubStorage()
     {
-        return _configuration.HasStorageType("GitHub");
+        return configuration.HasStorageType("GitHub");
     }
 
     private static string PackagePath(string id, NuGetVersion version)
@@ -401,7 +389,7 @@ public class GitRepositoryPackageSynchronizer : IPackageStorageSynchronizer
             $"{lowercasedId}.{lowercasedNormalizedVersion}.nupkg");
     }
 
-    private static string BuildSourceUrl(GitRepositoryOptions options)
+    internal static string BuildSourceUrl(GitRepositoryOptions options)
     {
         var branch = string.IsNullOrWhiteSpace(options.Branch) ? string.Empty : $"#{options.Branch}";
         return $"github://{options.Owner}/{options.Repository}{branch}";
@@ -471,7 +459,7 @@ public class GitRepositoryPackageSynchronizer : IPackageStorageSynchronizer
         return true;
     }
 
-    private static string NormalizeRootPath(string rootPath)
+    internal static string NormalizeRootPath(string rootPath)
     {
         return string.IsNullOrWhiteSpace(rootPath)
             ? string.Empty

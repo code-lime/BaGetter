@@ -51,7 +51,7 @@ public class RawCatalogClient : ICatalogClient
     {
         var leaf = await _httpClient.GetFromJsonAsync<TCatalogLeaf>(leafUrl, cancellationToken);
 
-        if (leaf.Type.FirstOrDefault() != leafType)
+        if (leaf.Type.Count == 0 || leaf.Type[0] != leafType)
         {
             throw new ArgumentException(
                 $"The leaf type found in the document does not match the expected '{leafType}' type.",

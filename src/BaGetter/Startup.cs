@@ -18,15 +18,8 @@ using HealthCheckOptions = Microsoft.AspNetCore.Diagnostics.HealthChecks.HealthC
 
 namespace BaGetter;
 
-public class Startup
+public class Startup(IConfiguration configuration)
 {
-    private IConfiguration Configuration { get; }
-
-    public Startup(IConfiguration configuration)
-    {
-        Configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
-    }
-
     public void ConfigureServices(IServiceCollection services)
     {
         services.ConfigureOptions<ValidateBaGetterOptions>();
@@ -65,7 +58,7 @@ public class Startup
     // This method gets called by the runtime. Use this method to configure the HTTP request pipeline.
     public void Configure(IApplicationBuilder app, IWebHostEnvironment env)
     {
-        var options = Configuration.Get<BaGetterOptions>();
+        var options = configuration.Get<BaGetterOptions>();
 
         if (env.IsDevelopment())
         {
